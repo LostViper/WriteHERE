@@ -500,7 +500,7 @@ function Studio() {
                     第{chapters[position].number}章　{chapter.title}
                   </h2>
                   <small>
-                    {chapter.origin}　·　{wordCount.toLocaleString()} 字
+                    {chapter.origin} · 正文版本 {chapter.source || current} · {wordCount.toLocaleString()} 字
                   </small>
                   <StyleReader
                     {...styleProps}

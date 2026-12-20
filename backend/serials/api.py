@@ -10,7 +10,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from flask import Blueprint, jsonify, request, Response
-from . import archive, pilot, style
+from . import archive, continuity, migrations, pilot, style
 from .workshop import Model, WorkshopError, chapter_run, dump, ROLES
 from .preferences import Preferences
 
@@ -49,12 +49,8 @@ class Library:
             """)
             c.executescript(style.SCHEMA)
             c.executescript(archive.SCHEMA)
-            if "progress" not in {row[1] for row in c.execute("PRAGMA table_info(books)")}:
-                c.execute("ALTER TABLE books ADD COLUMN progress INTEGER DEFAULT 0")
-            if "paragraph_end" not in {row[1] for row in c.execute("PRAGMA table_info(feedback)")}:
-                c.execute("ALTER TABLE feedback ADD COLUMN paragraph_end INTEGER")
             c.execute("BEGIN IMMEDIATE")
-            archive.backfill(c)
+            migrations.upgrade(c)
             c.execute(
                 "UPDATE books SET job=NULL, phase='', error='上次写作中断，可从已保存的版本继续。' WHERE job IS NOT NULL"
             )
@@ -95,9 +91,9 @@ class Library:
         head = self.book(c, book)["head"]
         prev = self.version(c, book, head) if head else None
         # Text belongs to one chapter only. Other versions carry state, not copies of earlier chapters.
-        data = json.loads(prev["data"]) if prev else {"guide": "", "choices": [], "decision": None}
+        data = migrations.read_state(prev) if prev else {"guide": "", "choices": [], "decision": None}
         prior = data.get("bible")
-        for key in ("text", "trace", "origin", "title", "event", "archive"):
+        for key in ("text", "trace", "origin", "title", "event", "archive", "threadChanges", "volumeEnd"):
             data.pop(key, None)
         data.update(patch)
         number = (prev["number"] if prev else 0) + int(kind == "章节")
@@ -134,7 +130,7 @@ class Library:
                     (book,),
                 )
             ]
-            data = json.loads(current["data"])
+            data = migrations.read_state(current)
             for k in ("text", "trace", "archive"):
                 data.pop(k, None)
             return dict(
@@ -161,7 +157,7 @@ class Library:
                 c.execute("UPDATE books SET job=NULL,phase='',revision=revision+1 WHERE id=?", (book,))
                 return
             version = self.version(c, book, r["head"])
-            state = json.loads(version["data"])
+            state = migrations.read_state(version)
             if op == "feedback":
                 editing = data.get("kind") in ("edit", "rewrite")
                 if editing and r["job"]:
@@ -241,7 +237,7 @@ class Library:
                 target=self.run, args=(book, job, call, batch, length, conf), daemon=True
             ).start()
 
-    def recent(self, c, book, head):
+    def recent(self, c, book, head, bible=None):
         events, tail = [], ""
         overrides = style.bodies(c, book)
         reviews = []
@@ -262,7 +258,12 @@ class Library:
                 if not tail:
                     tail = overrides.get(row["id"], (None, ch["text"]))[1][-1500:]
             row = self.version(c, book, row["parent"]) if row["parent"] else None
-        return {"events": events[::-1], "tail": tail, "number": number, "reviews": reviews[::-1]}
+        recent = {"events": events[::-1], "tail": tail, "number": number, "reviews": reviews[::-1]}
+        if bible:
+            path = archive.pages(c, head)
+            recent["archive"] = archive.context(path, book, bible)
+            recent.update(continuity.planning_memory(path, bible, overrides))
+        return recent
 
     def run(self, book, job, call, batch, length, conf):
         def progress(role, fraction=0.0):
@@ -283,9 +284,8 @@ class Library:
                     r = self.book(c, book)
                     if r["job"] != job:
                         return
-                    state = json.loads(self.version(c, book, r["head"])["data"])
-                    recent = self.recent(c, book, r["head"])
-                    recent["archive"] = archive.context(c, book, r["head"], state.get("bible"))
+                    state = migrations.read_state(self.version(c, book, r["head"]))
+                    recent = self.recent(c, book, r["head"], state.get("bible"))
                     learning = (
                         style.snapshot(c, book, json.loads(r["meta"])["genre"])
                         if conf["autoStyle"]
@@ -415,7 +415,7 @@ def serial_api(library):
     @bp.route("/<book>/versions/<int:vid>")
     def version(book, vid):
         with library.db() as c:
-            data = json.loads(library.version(c, book, vid)["data"])
+            data = migrations.read_state(library.version(c, book, vid))
             if "text" in data:
                 data["source"], data["text"] = style.bodies(c, book).get(vid, (vid, data["text"]))
                 if data["source"] != vid:

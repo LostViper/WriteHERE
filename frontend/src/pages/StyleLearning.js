@@ -1,8 +1,9 @@
-import React, { useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Dialog, DialogContent, DialogTitle } from '@mui/material';
 import {
   Add,
   Close,
+  ChecklistOutlined,
   ThumbUpOutlined,
   ThumbDownOutlined,
   BookmarkBorder,
@@ -31,7 +32,7 @@ const targetName = (index, end) =>
 
 function FeedbackDialog({ book, catalog, busy, error, onFeedback, onClose, target, original, initial }) {
   const [kind, setKind] = useState(initial);
-  const [scope, setScope] = useState('auto');
+  const [scope, setScope] = useState(target && initial === 'note' ? 'version' : 'auto');
   const [note, setNote] = useState('');
   const [sample, setSample] = useState('');
   const [text, setText] = useState(initial === 'edit' ? original : null);
@@ -41,6 +42,7 @@ function FeedbackDialog({ book, catalog, busy, error, onFeedback, onClose, targe
   const editing = kind === 'edit' || kind === 'rewrite';
   const preview = kind === 'rewrite' && text === null;
   const shared = scope === 'genre' || scope === 'personal';
+  const needsUpgrade = scope === 'version' && !book.style?.versionNotes;
   const cast = Object.keys(book.state.bible?.cast || {});
   const locked = busy || loading;
   const title = target
@@ -49,6 +51,7 @@ function FeedbackDialog({ book, catalog, busy, error, onFeedback, onClose, targe
 
   async function submit(event) {
     event.preventDefault();
+    if (needsUpgrade) return;
     setFailure('');
     if (preview) {
       setLoading(true);
@@ -137,7 +140,13 @@ function FeedbackDialog({ book, catalog, busy, error, onFeedback, onClose, targe
             </>
           )}
           <label>
-            {kind === 'note' ? '文风建议' : preview ? '本次重写要求（选填）' : '想让主笔记住什么（选填）'}
+            {kind === 'note'
+              ? target
+                ? '批注内容'
+                : '文风建议'
+              : preview
+                ? '本次重写要求（选填）'
+                : '改稿说明（选填）'}
             <textarea
               rows={3}
               maxLength={1200}
@@ -170,10 +179,11 @@ function FeedbackDialog({ book, catalog, busy, error, onFeedback, onClose, targe
           ) : (
             <>
               <label>
-                学习范围
+                适用范围
                 <select value={scope} onChange={(e) => setScope(e.target.value)}>
-                  <option value="auto">自动判断</option>
-                  <option value="book">仅限本书</option>
+                  {target && <option value="version">仅此版</option>}
+                  {(!target || kind !== 'note') && <option value="auto">自动判断</option>}
+                  <option value="book">本书长期偏好</option>
                   <option value="genre">同题材 · {book.meta.genre}</option>
                   <option value="personal">所有作品</option>
                   {cast.map((n) => (
@@ -183,7 +193,13 @@ function FeedbackDialog({ book, catalog, busy, error, onFeedback, onClose, targe
                   ))}
                 </select>
               </label>
-              {shared ? (
+              {needsUpgrade ? (
+                <p className="wh-warning" role="alert">
+                  当前后端尚不支持「仅此版」。请重启工坊并刷新页面后再保存。
+                </p>
+              ) : scope === 'version' ? (
+                <p>只在对应的正文版本上显示，不参与文风学习。切回该版本时仍可查看。</p>
+              ) : shared ? (
                 <p>其他适用作品可使用这条批注和提炼的建议。请避免在批注里写入本书专属情节。</p>
               ) : (
                 scope === 'auto' && (
@@ -199,7 +215,11 @@ function FeedbackDialog({ book, catalog, busy, error, onFeedback, onClose, targe
           )}
           <button
             className="wh-primary"
-            disabled={locked || (!preview && editing && (!text.trim() || text.trim() === original.trim()))}
+            disabled={
+              locked ||
+              needsUpgrade ||
+              (!preview && editing && (!text.trim() || text.trim() === original.trim()))
+            }
           >
             {loading
               ? '主笔正在改写…'
@@ -217,38 +237,105 @@ function FeedbackDialog({ book, catalog, busy, error, onFeedback, onClose, targe
   );
 }
 
+const paragraphs = (text) => text.split(/\n+/).filter((line) => line.trim());
+
+function readerMarks(items, current, source, parts) {
+  const starts = new Map();
+  const covered = new Set();
+  for (const row of items) {
+    if (!row.enabled || row.chapter !== current || row.anchor !== source) continue;
+    const start = row.paragraph;
+    let end = row.paragraph_end ?? start;
+    if (start >= 0 && (row.kind === 'edit' || row.kind === 'rewrite')) {
+      // The stored range belongs to the old draft. A long revision may only have an excerpt.
+      const lines = paragraphs(row.revised);
+      if (!lines.length || !lines.every((s, j) => parts[start + j] === s)) continue;
+      end = start + lines.length - 1;
+    }
+    if (!starts.has(start)) starts.set(start, []);
+    starts.get(start).push({ ...row, start, end });
+    for (let i = start; i <= end; i++) covered.add(i);
+  }
+  return { starts, covered };
+}
+
 export function StyleReader(props) {
   const { book, current, chapter, busy, onFeedback } = props;
-  const [selected, setSelected] = useState(null);
-  const [anchor, setAnchor] = useState(null);
+  const [range, setRange] = useState(null);
   const [dialog, setDialog] = useState(null);
-  const parts = chapter.text.split(/\n+/).filter((s) => s.trim());
+  const parts = useMemo(() => paragraphs(chapter.text), [chapter.text]);
   const source = chapter.source || current;
-  const rows = (book.style?.items || []).filter(
-    (r) => r.enabled && r.chapter === current && r.anchor === source,
+  const { starts, covered } = useMemo(
+    () => readerMarks(book.style?.items || [], current, source, parts),
+    [book.style?.items, current, source, parts],
   );
-  const clear = () => {
-    setSelected(null);
-    setAnchor(null);
-  };
+  const start = range && Math.min(range.anchor, range.focus);
+  const end = range && Math.max(range.anchor, range.focus);
+  const dock = useRef(null);
+  const active = useRef(null);
 
-  function toolbar(start, end = start) {
-    const multi = start >= 0 && end > start;
+  useEffect(() => {
+    if (!range || dialog) return;
+    const cancel = (event) => {
+      if (event.key === 'Escape') setRange(null);
+    };
+    window.addEventListener('keydown', cancel);
+    return () => window.removeEventListener('keydown', cancel);
+  }, [range, dialog]);
+
+  useLayoutEffect(() => {
+    if (!dock.current || !active.current) return;
+    const rect = active.current.getBoundingClientRect();
+    const top = dock.current.getBoundingClientRect().top - 14;
+    if (rect.bottom > top && rect.top > 14 && rect.top < window.innerHeight) {
+      window.scrollBy(0, Math.min(rect.bottom - top, rect.top - 14));
+    }
+  }, [range]);
+
+  function select(i, shift) {
+    if (range && range.anchor >= 0 && (shift || range.multi)) {
+      setRange({ anchor: range.anchor, focus: i, multi: range.multi });
+    } else if (start === i && end === i) {
+      setRange(null);
+    } else {
+      setRange({ anchor: i, focus: i });
+    }
+  }
+
+  function showMark(mark) {
+    setRange({ anchor: mark.start, focus: mark.end, showNotes: true });
+  }
+
+  function marker(i) {
+    const marks = starts.get(i);
+    if (!marks) return null;
+    const first = marks.find((r) => r.kind === 'note') || marks[0];
+    const Icon = actions.find(([kind]) => kind === first.kind)?.[2] || RateReviewOutlined;
+    const label = '查看' + targetName(i) + '的反馈（' + marks.length + ' 条）';
+    return (
+      <button
+        className="wh-note-marker"
+        aria-label={label}
+        title={label}
+        aria-expanded={!!range?.showNotes && start === i}
+        onClick={() => (range?.showNotes && start === i ? setRange(null) : showMark(first))}
+      >
+        {marks.length > 1 ? <span>{marks.length}</span> : <Icon />}
+      </button>
+    );
+  }
+
+  function toolbar(from, to = from) {
     const target = {
       chapter: current,
-      paragraph: start,
-      ...(multi ? { paragraphEnd: end } : {}),
+      paragraph: from,
+      ...(to > from ? { paragraphEnd: to } : {}),
       source,
     };
-    const marked = rows
-      .filter((r) => r.paragraph === start && (r.paragraph_end ?? r.paragraph) === end)
-      .map((r) => r.kind);
+    const marked = (starts.get(from) || []).filter((r) => r.end === to).map((r) => r.kind);
     return (
-      <div className="wh-reactions" role="group" aria-label={targetName(start, end) + '反馈'}>
-        <span>
-          {targetName(start, end)}
-          {multi ? ' · 已选多段' : ''}
-        </span>
+      <div className="wh-reactions" role="group" aria-label={targetName(from, to) + '反馈'}>
+        {from === -1 && <span>整章</span>}
         {actions.map(([kind, label, Icon]) => {
           const direct = ['like', 'dislike', 'star'].includes(kind);
           return (
@@ -264,8 +351,7 @@ export function StyleReader(props) {
                   : setDialog({
                       initial: kind,
                       target,
-                      original:
-                        start === -1 ? chapter.text : parts.slice(start, end + 1).join('\n'),
+                      original: from === -1 ? chapter.text : parts.slice(from, to + 1).join('\n'),
                     })
               }
             >
@@ -274,40 +360,31 @@ export function StyleReader(props) {
             </button>
           );
         })}
-        {start !== -1 && (
-          <button aria-label="收起" onClick={clear}>
-            <Close />
-          </button>
-        )}
       </div>
     );
   }
-  function select(i, extend) {
-    if (extend && anchor !== null) {
-      setSelected({ start: Math.min(anchor, i), end: Math.max(anchor, i) });
-      return;
-    }
-    if (selected && selected.start === i && selected.end === i) {
-      clear();
-      return;
-    }
-    setAnchor(i);
-    setSelected({ start: i, end: i });
-  }
-  const inRange = (i) => selected && i >= selected.start && i <= selected.end;
+
   return (
     <>
       <div className="wh-reader-feedback">
         {toolbar(-1)}
-        <span>点击段落可单独反馈；按住 Shift 再点另一段，可选中连续多段一起反馈或改稿。{catalogHint(props.catalog)}</span>
+        {marker(-1)}
+        <span>
+          点首段，选「多选」，再点末段。<span className="wh-shift-tip">也可按住 Shift 点末段。</span>
+          {book.style?.versionNotes ? '批注默认仅此版。' : '重启工坊后可使用版本批注。'}
+        </span>
       </div>
       {parts.map((line, i) => (
-        <React.Fragment key={i}>
+        <div
+          className="wh-reader-line"
+          key={i}
+          ref={i === (range?.showNotes ? start : range?.focus) ? active : null}
+        >
           <p
-            className="wh-selectable"
+            className={'wh-selectable' + (covered.has(i) ? ' wh-annotated' : '')}
             role="button"
             tabIndex={0}
-            aria-expanded={inRange(i)}
+            aria-pressed={!!range && i >= start && i <= end}
             onKeyDown={(e) => {
               if (e.key === 'Enter' || e.key === ' ') {
                 e.preventDefault();
@@ -318,17 +395,57 @@ export function StyleReader(props) {
               if (e.shiftKey) {
                 e.preventDefault();
                 window.getSelection()?.removeAllRanges();
-                select(i, true);
-                return;
               }
-              if (!window.getSelection()?.toString()) select(i, false);
+              if (!window.getSelection()?.toString()) select(i, e.shiftKey);
             }}
           >
             {line}
           </p>
-          {selected && selected.end === i && toolbar(selected.start, selected.end)}
-        </React.Fragment>
+          {marker(i)}
+        </div>
       ))}
+      {range && (
+        <div className="wh-selection-dock" ref={dock}>
+          <div className="wh-selection-head">
+            <span aria-live="polite">
+              <strong>{targetName(start, end)}</strong>
+              {end > start ? ' · 共 ' + (end - start + 1) + ' 段' : range.multi && ' · 再点末段'}
+            </span>
+            {start !== -1 && (
+              <button
+                aria-label="多选"
+                aria-pressed={!!range.multi}
+                onClick={() =>
+                  setRange({
+                    anchor: range.anchor,
+                    focus: range.multi ? range.anchor : range.focus,
+                    multi: !range.multi,
+                  })
+                }
+              >
+                <ChecklistOutlined />
+                多选
+              </button>
+            )}
+            <button aria-label="取消选择" title="取消选择" onClick={() => setRange(null)}>
+              <Close />
+            </button>
+          </div>
+          {range.showNotes && starts.has(start) && (
+            <div className="wh-inline-notes">
+              {starts.get(start).map((r) => (
+                <button key={r.id} aria-pressed={r.end === end} onClick={() => showMark(r)}>
+                  <strong>
+                    {r.label || actions.find(([kind]) => kind === r.kind)?.[1]} · {targetName(start, r.end)}
+                  </strong>
+                  {r.note && <span>{r.note}</span>}
+                </button>
+              ))}
+            </div>
+          )}
+          {start !== -1 && toolbar(start, end)}
+        </div>
+      )}
       {dialog && <FeedbackDialog {...props} {...dialog} onClose={() => setDialog(null)} />}
     </>
   );
@@ -405,7 +522,7 @@ export function StylePanel(props) {
       ) : (
         <p className="wh-hint">完成第 5、10、15 章等章节时自动生成。复盘只供后续写作参考。</p>
       )}
-      <h3>反馈记录 · {items.filter((r) => r.enabled).length} 条生效</h3>
+      <h3>反馈记录 · 共 {items.length} 条</h3>
       <div className="wh-style-filters">
         {Object.keys(filters).map((f) => (
           <button
@@ -437,7 +554,7 @@ export function StylePanel(props) {
           </div>
           {r.number && (
             <div className="wh-hint">
-              第 {r.number} 章　{r.title} · {targetName(r.paragraph, r.paragraph_end)}
+              第 {r.number} 章　{r.title} · 正文版本 {r.anchor} · {targetName(r.paragraph, r.paragraph_end)}
             </div>
           )}
           {r.original && <blockquote className="wh-style-quote">{r.original}</blockquote>}
@@ -446,11 +563,13 @@ export function StylePanel(props) {
           <div className="wh-hint">
             {!r.enabled
               ? '已停用，后续写作不再引用。'
-              : r.rule
-                ? '提炼建议　' + r.rule
-                : r.book !== book.id
-                  ? '等待原书提炼。'
-                  : catalogHint(catalog)}
+              : r.scope === 'version'
+                ? '仅在对应版本显示，不参与文风学习。'
+                : r.rule
+                  ? '提炼建议　' + r.rule
+                  : r.book !== book.id
+                    ? '等待原书提炼。'
+                    : catalogHint(catalog)}
           </div>
         </div>
       ))}

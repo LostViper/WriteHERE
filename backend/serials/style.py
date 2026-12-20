@@ -34,7 +34,7 @@ KINDS = {
     "edit": "手改",
     "rewrite": "采纳重写",
 }
-SCOPES = {"book": "本书", "genre": "同题材", "personal": "所有作品", "character": "人物"}
+SCOPES = {"version": "仅此版", "book": "本书", "genre": "同题材", "personal": "所有作品", "character": "人物"}
 WEIGHTS = {"like": 1, "dislike": -1, "star": 2, "note": 0, "edit": 3, "rewrite": 2}
 
 
@@ -42,16 +42,18 @@ def paragraphs(text):
     return [s for s in re.split(r"\n+", text) if s.strip()]
 
 
-def bodies(c, book):
+def bodies(c, book, head=None):
     # Only one small row per text revision. Resolve the latest override on this branch.
     return {
         r["chapter"]: (r["version"], r["body"])
         for r in c.execute(
-            PATHS
-            + """
-        SELECT e.* FROM active a JOIN prose_edits e ON e.version=a.id
-        WHERE a.book=? ORDER BY e.version""",
-            (book,),
+            """WITH RECURSIVE branch(id) AS (
+                SELECT COALESCE(?,head) FROM books WHERE id=?
+                UNION ALL SELECT v.parent FROM versions v JOIN branch b ON v.id=b.id
+                WHERE v.parent IS NOT NULL AND v.book=?
+            )
+            SELECT e.* FROM branch b JOIN prose_edits e ON e.version=b.id ORDER BY e.version""",
+            (head, book, book),
         )
     }
 
@@ -148,6 +150,10 @@ def record(lib, c, book, row, state, data):
     if index == -1:
         end = None
     scope = string(data, "scope", 24) or "auto"
+    if chapter is not None and kind == "note" and scope == "auto":
+        scope = "version"
+    if scope == "version" and (chapter is None or kind not in ("note", "edit", "rewrite")):
+        raise WorkshopError("仅此版只适用于正文批注和改稿。")
     auto = scope == "auto"
     person = string(data, "person", 100)
     revised = ""
@@ -273,10 +279,14 @@ def evidence(c, book, genre):
     return items
 
 
+def for_learning(row):
+    return row["enabled"] and row["scope"] != "version"
+
+
 def patterns(items, aggregate=None):
     groups = defaultdict(dict)
     for r in items:
-        if not r["enabled"]:
+        if not for_learning(r):
             continue
         weight = WEIGHTS[r["kind"]]
         if not weight:
@@ -321,7 +331,7 @@ def patterns(items, aggregate=None):
 
 def snapshot(c, book, genre):
     items = evidence(c, book, genre)
-    ids = {r["id"] for r in items if r["enabled"]}
+    ids = {r["id"] for r in items if for_learning(r)}
     reports = []
     for r in c.execute(
         PATHS
@@ -345,7 +355,7 @@ def snapshot(c, book, genre):
     trends += patterns((r for r in pool if r["genre"] == genre), "genre")
     trends += patterns(pool, "personal")
     trends.sort(key=lambda r: r["stable"], reverse=True)
-    return dict(book=book, items=items, patterns=trends, reports=reports)
+    return dict(book=book, items=items, patterns=trends, reports=reports, versionNotes=True)
 
 
 def briefing(style, topic, actors):
@@ -369,7 +379,7 @@ def briefing(style, topic, actors):
         (
             r
             for r in style["items"]
-            if r["enabled"] and matches(r) and (r["original"] or r["rule"] or r["note"])
+            if for_learning(r) and matches(r) and (r["original"] or r["rule"] or r["note"])
         ),
         key=score,
         reverse=True,
@@ -396,13 +406,13 @@ def briefing(style, topic, actors):
 
 def save_analysis(c, book, version, learning):
     for item in learning.get("items", []):
-        if item.get("learned"):
+        if for_learning(item) and item.get("learned"):
             c.execute(
                 "UPDATE feedback SET rule=? WHERE book=? AND id=? AND enabled=1",
                 (item["rule"], book, item["id"]),
             )
     if learning.get("recap"):
-        ids = [r["id"] for r in learning["items"] if r["enabled"]]
+        ids = [r["id"] for r in learning["items"] if for_learning(r)]
         c.execute(
             "INSERT INTO style_reports VALUES(?,?,?,?)",
             (version, book, learning["recap"], json.dumps(ids)),
@@ -411,7 +421,7 @@ def save_analysis(c, book, version, learning):
 
 def learn(ask, style):
     pending = [
-        r for r in style["items"] if r["enabled"] and not r["rule"] and r["book"] == style["book"]
+        r for r in style["items"] if for_learning(r) and not r["rule"] and r["book"] == style["book"]
     ][:12]
     if not pending:
         return

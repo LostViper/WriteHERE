@@ -6,9 +6,15 @@ import re
 from copy import deepcopy
 from urllib import error, request
 
+from . import continuity
+
 
 class WorkshopError(Exception):
     pass
+
+
+class DecisionError(WorkshopError):
+    """A pending author decision must not be lost to a fallback draft."""
 
 
 def dump(value):
@@ -255,7 +261,7 @@ ROLES = {
     ),
     "plan": (
         "总编",
-        """规划下一章。围绕「本卷卷卡」的 goal 与 finish 推进，本章 pressure 须服务本卷目标；未达成 finish 前不要跳到下一卷。只在必须先决定作者保留的大事时返回 {"decision":决策}。已经决定的事直接执行。若尚可推进，写到抉择之前再停。若全书已经按作者决定完结，返回 {"finished":true}。通常返回
+        """规划下一章。围绕「本卷卷卡」的 goal 与 finish 推进，本章 pressure 须服务本卷目标。卷号只能选「可选卷号」中的一个。章数预算用于把握节奏，未经卷末验收必须留在本卷。已验收且有下一卷时优先按下一卷卷卡开篇。只在必须先决定作者保留的大事时返回 {"decision":决策}。已经决定的事直接执行。若尚可推进，写到抉择之前再停。仅在末卷验收且全书已经按作者决定完结时返回 {"finished":true}。通常返回
 {"title":"短章名","volume":1,"pressure":"时间、地点、真实压力及想要的变化，不预设人物答案","actors":["参与者姓名"],"verify":"本章要核的约束"}。卷序号从1开始，只用人物表中1至4人。"""
         + CARD,
     ),
@@ -282,10 +288,16 @@ ROLES = {
     "check": (
         "连续性编辑",
         """核对本章与既有记录、作者决定、资源、人物获知时点。角色撒谎不等于世界事实。只把有证据的硬伤或越权决定放进errors，给原句和修法。若写到未决大事之前可附下一步决策，禁止追问已选事项。
-基于本次定稿提取变化。known只逐人写亲见或已经收到的消息，不加他人秘密、未来、未送达的信。新人物先加入newCast，简介仅用本人视角。更新全量资源和未解线索，保留仍有效的旧项。summary是全书至今的压缩回顾，最多1000字。返回
+基于本次定稿提取变化。known只逐人写亲见或已经收到的消息，不加他人秘密、未来、未送达的信。新人物先加入newCast，简介仅用本人视角。更新全量资源。summary是全书至今的压缩回顾，最多1000字。
+threadChanges 只写发生变化的伏笔，无变化填 []。action 用 plant 埋设、advance 推进、resolve 回收、abandon 明确废弃。除新增外，name 必须逐字沿用档案 threads 中的原名。每条只做一个动作，detail 概括最新进度。不得因本章未提及而回收或废弃。每项都要 quote 逐字引用正文 2 至 160 字。
+仅当正文已充分证明「卷末验收目标」实现时才填写 volumeEnd，格式为 {"detail":"具体达成过程，与目标逐项核对","quote":"本章逐字引文"}，引文 2 至 160 字。计划、尝试和预计章数均不能证明完成，否则填 null。
 archive记录本章有正文证据的实质变化，每项用quote逐字引用2至160字正文。kind仅用人物、关系、地点、势力、制度、技艺、规则、物件、其他。既有条目沿用原名，人物写姓名，关系用name和other给出人物表内双方姓名。detail写变化后的完整现状及影响，区分已生效、尚在提议和误解。优先收录人物处境、利益关系、新设定及旧规则变化，不要从大纲猜测。资源、线索沿用原表述，变化才改名。返回
-{"errors":[],"event":"本章实际事件与时地","summary":"累计回顾","newCast":{},"known":{"姓名":["新得知的事"]},"resources":["现状"],"threads":["未解约定"],"archive":[{"kind":"人物","name":"姓名","detail":"现状","quote":"原文短句"}],"decision":null}。若有硬伤可只交errors。"""
+{"errors":[],"event":"本章实际事件与时地","summary":"累计回顾","newCast":{},"known":{"姓名":["新得知的事"]},"resources":["现状"],"threadChanges":[{"action":"advance","name":"伏笔原名","detail":"进度","quote":"原文短句"}],"volumeEnd":null,"archive":[{"kind":"人物","name":"姓名","detail":"现状","quote":"原文短句"}],"decision":null}。若有硬伤可只交errors。"""
         + CARD,
+    ),
+    "volume_review": (
+        "卷末复核",
+        """独立核验本卷验收目标。逐项对照本章正文及引文，判断目标中的人物、行动和结果是否已发生。验收说明是待核实的判断，不能作为事实依据。仅有计划、猜测、试验或部分成果时返回 false。返回 {"met":true,"reason":"简述确凿依据或尚缺什么"}。""",
     ),
     "revise": (
         "主笔",
@@ -299,7 +311,7 @@ def chapter_run(call, meta, state, recent, progress, length, revisions=2, guide=
 
     # Fraction of one chapter's work at the start of each stage; monotonic so retries never move back.
     STAGE = {
-        "analysis": 0.02, "taste": 0.05, "proposal": 0.85, "recap": 0.97,
+        "analysis": 0.02, "taste": 0.05, "proposal": 0.85, "volume_review": 0.95, "recap": 0.97,
         "plan": 0.08, "research": 0.20, "actor": 0.34, "scene": 0.46, "draft": 0.62,
         "read": 0.70, "check": 0.78, "style_review": 0.86, "revise": 0.92,
     }
@@ -312,16 +324,28 @@ def chapter_run(call, meta, state, recent, progress, length, revisions=2, guide=
         if validator:
             instruction += " 只输出合法 JSON 对象，不要包裹说明。"
         reason = ""
+        pending_card = None
         reached[0] = max(reached[0], STAGE.get(stage, 0.0))
         for attempt in range(2):
             progress(role + (" · 修正格式" if attempt else ""), reached[0])
-            raw = call(role, instruction, materials)
+            request_data = materials if pending_card is None else {**materials, "待修复决策": pending_card}
+            raw = call(role, instruction, request_data)
             if not validator:
                 if line(raw):
                     return raw
                 continue
             try:
                 obj = json.loads(re.sub(r"^```(?:json)?\s*|\s*```$", "", raw.strip(), flags=re.I))
+                if stage in ("plan", "check") and isinstance(obj, dict):
+                    card = obj.get("decision")
+                    # Older continuity reviewers use {} for no decision.
+                    if stage == "check" and card == {}:
+                        card = obj["decision"] = None
+                    if (card is not None or pending_card is not None) and not valid_card(card):
+                        if pending_card is None:
+                            pending_card = card
+                        instruction += " 上次决策卡不完整。保留原问题，补齐决策各字段，不能省略或改成 null。"
+                        continue
                 if isinstance(obj, dict) and validator(obj):
                     return obj
                 if explain and isinstance(obj, dict):
@@ -329,6 +353,10 @@ def chapter_run(call, meta, state, recent, progress, length, revisions=2, guide=
             except (ValueError, KeyError, TypeError, AttributeError):
                 pass
             instruction += " 上次格式无效，检查字段、类型和允许的人名。"
+            if reason:
+                instruction += " " + reason
+        if pending_card is not None:
+            raise DecisionError(role + "返回的作者决策不完整，修复失败。已暂停，未写入本章。")
         hint = "（" + reason + "）" if reason else ""
         raise WorkshopError(role + "输出不完整或格式错误" + hint + "。已保留上一个有效版本。")
 
@@ -369,28 +397,47 @@ def chapter_run(call, meta, state, recent, progress, length, revisions=2, guide=
         {"档案": perspective(b, topic), "近期事件": recent["events"], "下一章": recent["number"]}
     )
     cards = volume_cards(b)
-    if 1 <= b["volume"] <= len(cards):
-        base["本卷卷卡"] = cards[b["volume"] - 1]
+    current = b["volume"]
+    if not 1 <= current <= len(cards):
+        raise WorkshopError("当前卷号与卷纲不匹配，请核对作品规划。")
+    base["本卷卷卡"] = cards[current - 1]
+    base["伏笔进度"] = recent.get("threadProgress", {})
+    proof = recent.get("volumeEnd")
+    verified = bool(proof and proof["target"] == continuity.milestone(base["本卷卷卡"]))
+    allowed = [current]
+    planning = {**base, "本卷已写章数": recent.get("volumeCount", 0), "可选卷号": allowed}
+    if verified:
+        planning["卷末验收"] = proof
+        if current < len(cards):
+            allowed.append(current + 1)
+            planning["下一卷卷卡"] = cards[current]
 
     def valid_plan(o):
         if o.get("decision"):
             return valid_card(o["decision"])
-        return o.get("finished") is True or (
+        if o.get("finished") is True:
+            return current == len(cards) and verified
+        return (
             line(o["title"])
             and line(o["pressure"])
             and line(o["verify"])
             and type(o["volume"]) is int
-            and 1 <= o["volume"] <= len(b["arc"])
+            and o["volume"] in allowed
             and lines(o["actors"])
             and 1 <= len(o["actors"]) <= 4
             and set(o["actors"]) <= b["cast"].keys()
         )
 
-    plan = ask("plan", base, valid_plan)
+    plan = ask("plan", planning, valid_plan, explain=lambda _: (
+        f"仅可使用卷号 {allowed}，不得跳卷、倒退或在末卷验收前完结"
+    ))
     if plan.get("decision"):
         return "待决", {"decision": plan["decision"]}
-    if plan.get("finished"):
+    if plan.get("finished") is True:
         return "完结", {"finished": True}
+    b["volume"] = plan["volume"]
+    base["本卷卷卡"] = cards[b["volume"] - 1]
+    base["卷末验收目标"] = continuity.milestone(base["本卷卷卡"])
     topic += "\n" + plan["pressure"] + "\n" + plan["verify"]
     if ledger:
         base["创作档案现状"] = recall(ledger, topic + " ".join(plan["actors"]), 16)
@@ -435,9 +482,9 @@ def chapter_run(call, meta, state, recent, progress, length, revisions=2, guide=
             if line(entry):
                 issues.append(entry.strip())
             elif isinstance(entry, dict):
-                text = "；".join(str(v).strip() for v in entry.values() if isinstance(v, (str, int, float)) and str(v).strip())
-                if text:
-                    issues.append(text)
+                issue = "；".join(str(v).strip() for v in entry.values() if isinstance(v, (str, int, float)) and str(v).strip())
+                if issue:
+                    issues.append(issue)
         o["errors"] = issues
         if issues:
             return True
@@ -449,10 +496,17 @@ def chapter_run(call, meta, state, recent, progress, length, revisions=2, guide=
         if not (line(o.get("summary")) and line(o.get("event"))):
             check_reason[0] = "缺少 summary 或 event"
             return False
-        for key, fallback in (("resources", b["resources"]), ("threads", b["threads"])):
-            value = o.get(key)
-            cleaned = [s.strip() for s in value if line(s)] if isinstance(value, list) else []
-            o[key] = cleaned or fallback
+        stock = o.get("resources")
+        cleaned = [s.strip() for s in stock if line(s)] if isinstance(stock, list) else []
+        o["resources"] = cleaned or b["resources"]
+        try:
+            o["threads"], o["threadChanges"] = continuity.thread_changes(
+                o, b["threads"], recent.get("closedThreads", set()), text
+            )
+            o["volumeEnd"] = continuity.volume_end(o, base["本卷卷卡"], text)
+        except ValueError as exc:
+            check_reason[0] = str(exc)
+            return False
         known = o.get("known") if isinstance(o.get("known"), dict) else {}
         o["known"] = {
             n: [s.strip() for s in facts if line(s)]
@@ -460,8 +514,6 @@ def chapter_run(call, meta, state, recent, progress, length, revisions=2, guide=
             if isinstance(n, str) and (n in b["cast"] or n in o["newCast"]) and isinstance(facts, list)
         }
         o["known"] = {n: facts for n, facts in o["known"].items() if facts}
-        if not valid_card(o.get("decision")):
-            o["decision"] = None
         return True
 
     # A style-only pass must never discard an already checked chapter or mix two drafts' memories.
@@ -470,6 +522,8 @@ def chapter_run(call, meta, state, recent, progress, length, revisions=2, guide=
         try:
             reader = ask("read", {"旧笔记": b["reader"], "前章末尾": recent["tail"], "正文": text})
             check = ask("check", {**inputs, "正文": text}, valid_check, explain=lambda o: check_reason[0])
+        except DecisionError:
+            raise
         except WorkshopError:
             if not approved:
                 raise
@@ -512,7 +566,7 @@ def chapter_run(call, meta, state, recent, progress, length, revisions=2, guide=
             except WorkshopError:
                 warnings.append("本轮文风审稿不可用，保留连续性审校。")
         # A subjective suggestion can trigger revision, but cannot block an otherwise valid chapter.
-        if not issues and (not style_fixes or attempt == revisions):
+        if not issues and (check.get("decision") or not style_fixes or attempt == revisions):
             break
         if attempt == revisions:
             raise WorkshopError(f"审校未通过（已修订 {attempt} 轮），未写入本章。" + issues[0][:180])
@@ -547,6 +601,19 @@ def chapter_run(call, meta, state, recent, progress, length, revisions=2, guide=
         "试读": reader,
         "修订轮数": attempt,
     }
+    if check["volumeEnd"]:
+        try:
+            review = ask(
+                "volume_review",
+                {"正文": text, "本卷卷卡": base["本卷卷卡"], "验收说明": check["volumeEnd"]},
+                lambda o: type(o.get("met")) is bool and line(o.get("reason")),
+            )
+            trace["卷末复核"] = ("通过 · " if review["met"] else "未通过 · ") + review["reason"][:400]
+            if not review["met"]:
+                check["volumeEnd"] = None
+        except WorkshopError:
+            check["volumeEnd"] = None
+            trace["卷末复核"] = "本次复核未完成，保留本章，暂不允许换卷。"
     if learning is not None:
         context = writing["文风经验"]
         refs = [
@@ -575,6 +642,8 @@ def chapter_run(call, meta, state, recent, progress, length, revisions=2, guide=
             trace["学习提示"] = " ".join(dict.fromkeys(warnings))
     return "章节", dict(
         title=plan["title"],
+        threadChanges=check["threadChanges"],
+        volumeEnd=check["volumeEnd"],
         archive=entries(check.get("archive"), b["cast"], text),
         text=text,
         bible=b,

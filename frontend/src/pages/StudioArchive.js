@@ -181,8 +181,15 @@ function Dashboard({ data, b, latest, go, onRead, world, people }) {
               ],
               ['资源伏笔', '资源新增', latest.resources.added],
               ['资源伏笔', '新列伏笔', latest.threads.added],
+              [
+                '资源伏笔',
+                '伏笔进展',
+                (latest.threadChanges || [])
+                  .filter((event) => event.action !== 'plant')
+                  .map((event) => threadStatus[event.action] + ' · ' + event.name + '　' + event.detail),
+              ],
               ['资源伏笔', '资源移出', latest.resources.removed],
-              ['资源伏笔', '伏笔移出', latest.threads.removed],
+              ['资源伏笔', '旧稿移出', latest.threadChanges ? [] : latest.threads.removed],
             ].map(
               ([key, label, lines]) =>
                 lines.length > 0 && (
@@ -259,6 +266,8 @@ function Outline({ b, data, onRead }) {
         const parts = title.split('｜');
         const card = (b.volumes && b.volumes[i]) || null;
         const pages = data.pages.filter((p) => p.volume === i + 1);
+        const proofs = pages.filter((p) => p.volumeEnd);
+        const proof = proofs.filter((p) => p.volumeEnd.valid !== false).at(-1) || proofs.at(-1);
         return (
           <section className={'ar-volume' + (b.volume === i + 1 ? ' ar-current' : '')} key={i}>
             <div className="ar-between">
@@ -269,13 +278,34 @@ function Outline({ b, data, onRead }) {
             </div>
             {card ? (
               <div className="ar-card">
-                <p><strong>开局</strong>{card.pressure}</p>
-                <p><strong>冲突</strong>{card.conflict}</p>
-                <p><strong>目标</strong>{card.goal}</p>
-                <p><strong>卷末验收</strong>{card.finish || '旧版卷纲，未设可验证里程碑'}</p>
+                <p>
+                  <strong>开局</strong>
+                  {card.pressure}
+                </p>
+                <p>
+                  <strong>冲突</strong>
+                  {card.conflict}
+                </p>
+                <p>
+                  <strong>目标</strong>
+                  {card.goal}
+                </p>
+                <p>
+                  <strong>卷末验收</strong>
+                  {card.finish || card.goal || card.name}
+                </p>
                 <p className="ar-muted">
                   预算 {card.budget[0]}–{card.budget[1]} 章 · 已写 {pages.length} 章
                 </p>
+                {proof ? (
+                  <div className="ar-sub">
+                    <strong>{proof.volumeEnd.valid === false ? '修文后待复核' : '已验收'}</strong>
+                    <p>{proof.volumeEnd.detail}</p>
+                    <Evidence entry={{ ...proof.volumeEnd, page: proof }} onRead={onRead} />
+                  </div>
+                ) : (
+                  b.volume === i + 1 && <small>待正文证实卷末目标后方可换卷。</small>
+                )}
               </div>
             ) : (
               <p>{parts.length > 1 ? parts.slice(1).join('｜') : title}</p>
@@ -427,45 +457,116 @@ function World({ b, world, onRead }) {
   );
 }
 
+const threadStatus = {
+  plant: '已埋设',
+  advance: '有进展',
+  resolve: '已回收',
+  abandon: '已废弃',
+  archived: '旧稿移出',
+};
+
+function ThreadHistory({ data, kind, onRead }) {
+  const pages = new Map(data.pages.map((p) => [p.id, p]));
+  const records =
+    data.threadRecords ?? data.bible.threads.map((name) => ({ name, status: 'plant', history: [] }));
+  const rows = records
+    .filter(({ status }) =>
+      kind === '未解伏笔' ? status === 'plant' || status === 'advance' : threadStatus[status] === kind,
+    )
+    .sort((a, b) => (b.history.at(-1)?.chapter || 0) - (a.history.at(-1)?.chapter || 0));
+  if (!rows.length) return <Empty>暂无这类伏笔。</Empty>;
+  return (
+    <>
+      {kind === '旧稿移出' && (
+        <p className="ar-muted">旧清单曾移除这些条目，未记录具体原因，暂不计为已回收。</p>
+      )}
+      {rows.map((row) => {
+        const events = row.history.slice().reverse();
+        const latest = events[0];
+        return (
+          <section className="ar-record" key={row.name}>
+            <div className="ar-between">
+              <h4>{row.name}</h4>
+              <small>{threadStatus[row.status]}</small>
+            </div>
+            {latest?.detail && <p>{latest.detail}</p>}
+            {latest ? (
+              <details>
+                <summary>
+                  <ExpandMore />第 {latest.chapter} 章更新 · {events.length} 条记录
+                </summary>
+                {events.map((event) => {
+                  const page = pages.get(event.version);
+                  return (
+                    <div key={event.version} className="ar-sub">
+                      <strong>{threadStatus[event.action]}</strong>
+                      {event !== latest && event.detail && <p>{event.detail}</p>}
+                      {event.quote ? (
+                        <Evidence entry={{ ...event, page }} onRead={onRead} />
+                      ) : (
+                        <Read p={page} onRead={onRead} />
+                      )}
+                    </div>
+                  );
+                })}
+              </details>
+            ) : (
+              <span className="ar-muted">开书初设</span>
+            )}
+          </section>
+        );
+      })}
+    </>
+  );
+}
+
 function Ledger({ b, data, onRead, stock }) {
   const [kind, setKind] = useState(stock ? '在用资源' : '未解伏笔');
-  const key = kind === '未解伏笔' ? 'threads' : 'resources';
-  const changed = data.pages.filter((p) => p[key].added.length || p[key].removed.length).reverse();
+  const changed = data.pages.filter((p) => p.resources.added.length || p.resources.removed.length).reverse();
+  const kinds = ['未解伏笔'];
+  if (data.threadRecords) kinds.push('已回收', '已废弃');
+  if (data.threadRecords?.some((r) => r.status === 'archived')) kinds.push('旧稿移出');
+  kinds.push('在用资源');
   return (
     <>
       <h3>资源伏笔</h3>
-      <Tags values={['未解伏笔', '在用资源']} selected={kind} select={setKind} label="清单选择" />
-      {b[key].length ? (
-        b[key].map((s, i) => {
-          const from = changed.find((p) => p[key].added.includes(s));
-          return (
-            <div key={i} className="ar-row">
-              <p>{s}</p>
-              <small>{from ? where(from) + ' 列入' : '开书初设'}</small>
-            </div>
-          );
-        })
+      <Tags values={kinds} selected={kind} select={setKind} label="清单选择" />
+      {kind !== '在用资源' ? (
+        <ThreadHistory data={data} kind={kind} onRead={onRead} />
       ) : (
-        <Empty>当前没有条目。</Empty>
+        <>
+          {b.resources.length ? (
+            b.resources.map((s) => {
+              const from = changed.find((p) => p.resources.added.includes(s));
+              return (
+                <div key={s} className="ar-row">
+                  <p>{s}</p>
+                  <small>{from ? where(from) + ' 列入' : '开书初设'}</small>
+                </div>
+              );
+            })
+          ) : (
+            <Empty>当前没有条目。</Empty>
+          )}
+          <h3>资源变动</h3>
+          {changed.map((p) => (
+            <div className="ar-marker" key={p.id}>
+              <Read p={p} onRead={onRead} />
+              {p.resources.added.map((s, i) => (
+                <p key={i}>
+                  <b>列入　</b>
+                  {s}
+                </p>
+              ))}
+              {p.resources.removed.map((s, i) => (
+                <p key={i} className="ar-muted">
+                  移出　{s}
+                </p>
+              ))}
+            </div>
+          ))}
+        </>
       )}
-      <h3>清单变动</h3>
-      <p className="ar-muted">移出表示从当章起不再沿用该表述，可能已解决，也可能被改写或合并。</p>
-      {changed.map((p) => (
-        <div className="ar-marker" key={p.id}>
-          <Read p={p} onRead={onRead} />
-          {p[key].added.map((s, i) => (
-            <p key={i}>
-              <b>列入　</b>
-              {s}
-            </p>
-          ))}
-          {p[key].removed.map((s, i) => (
-            <p key={i} className="ar-muted">
-              移出　{s}
-            </p>
-          ))}
-        </div>
-      ))}
     </>
   );
 }

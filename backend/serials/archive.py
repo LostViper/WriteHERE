@@ -1,7 +1,7 @@
 """Chapter-by-chapter archive. Only checked chapters contribute story facts."""
 
 import json
-from . import pilot
+from . import continuity, pilot, style
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS archive_pages(
@@ -82,6 +82,9 @@ def index(c, vid, number, data, prior, book):
         introduced=[n for n in b["cast"] if n not in prior.get("cast", {})],
         records=entries(notes, b["cast"], data["text"]),
     )
+    for key in ("threadChanges", "volumeEnd"):
+        if data.get(key) is not None:
+            page[key] = data[key]
     for key in ("resources", "threads"):
         page[key] = diff(prior.get(key, []), b[key])
     c.execute(
@@ -111,7 +114,7 @@ def foundations(book, bible):
     return entries(raw, bible["cast"])
 
 
-def context(c, book, head, bible):
+def context(path, book, bible):
     """Use the latest state of each named entry. Limit prompt size later, by scene relevance."""
     current = {}
 
@@ -126,7 +129,7 @@ def context(c, book, head, bible):
 
     for record in foundations(book, bible):
         put(record, "初设")
-    for page in pages(c, head):
+    for page in path:
         for r in page["records"]:
             put(r, f"第{page['number']}章")
     return list(current.values())
@@ -144,29 +147,23 @@ def view(lib, c, book, at):
             raise WorkshopError("所选章节不在当前分支。")
         path = path[: pos + 1]
         head = path[-1]["id"]
-    state = json.loads(lib.version(c, book, head)["data"])
-    b = state.get("bible")
-    if b:
-        from .workshop import volume_cards
+    from .migrations import read_state
 
-        b["volumes"] = volume_cards(b)
+    state = read_state(lib.version(c, book, head))
+    b = state.get("bible")
     trace = {}
     if path:
         trace = json.loads(lib.version(c, book, path[-1]["id"])["data"]).get("trace", {})
     # Evidence always refers to the published wording at the time of the check.
-    revisions = c.execute(
-        """WITH RECURSIVE branch(id) AS (
-        SELECT ? UNION ALL SELECT v.parent FROM versions v JOIN branch a ON a.id=v.id
-        WHERE v.parent IS NOT NULL)
-        SELECT DISTINCT chapter FROM prose_edits e JOIN branch a ON e.version=a.id""",
-        (head,),
-    )
-    edited = {r["chapter"] for r in revisions}
+    overrides = style.bodies(c, book, head)
     for p in path:
-        p["edited"] = p["id"] in edited
+        p["edited"] = p["id"] in overrides
+        if p.get("volumeEnd"):
+            p["volumeEnd"]["valid"] = continuity.valid_proof(p, overrides)
     return dict(
         head=info["head"],
         pages=path,
+        threadRecords=continuity.thread_records(path, b["threads"]) if b else [],
         base=foundations(book, b),
         trace=trace,
         bible=b,
