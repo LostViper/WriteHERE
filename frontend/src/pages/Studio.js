@@ -27,7 +27,7 @@ import { manuscriptURL, serialRequest } from '../utils/api';
 import './Studio.css';
 import StudioSettings from './StudioSettings';
 import StudioArchive from './StudioArchive';
-import { modelRoute } from './StudioModels';
+import { defaultService, modelRoute } from './StudioModels';
 import { StyleReader, StylePanel } from './StyleLearning';
 
 function Wheel() {
@@ -129,17 +129,18 @@ function Studio() {
   const [savedNotice, setSavedNotice] = useState(false);
 
   const applyPreferences = (prefs) => {
-    setModel(prefs.model);
+    setModel(defaultService(prefs).model || prefs.model);
     setCount(prefs.count);
     setLength(prefs.length);
     setFont(prefs.font);
   };
   const saveSettings = (prefs) => {
+    const fallback = defaultService(prefs);
     setCatalog((prev) => ({
       ...prev,
-      model: prefs.model,
-      provider: new URL(prefs.endpoint).hostname,
-      configured: prefs.configured,
+      model: fallback.model || prefs.model,
+      provider: new URL(fallback.endpoint).hostname,
+      configured: fallback.configured,
       preferences: prefs,
     }));
     applyPreferences(prefs);
@@ -165,7 +166,7 @@ function Studio() {
     if (name === '自动续写' || name === '生成开书提案') {
       setCount(catalog.preferences.count);
       setLength(catalog.preferences.length);
-      setModel(catalog.preferences.model);
+      setModel(defaultService(catalog.preferences).model || catalog.preferences.model);
     }
     setModal(name);
   };

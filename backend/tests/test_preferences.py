@@ -1,4 +1,5 @@
 import os
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -73,6 +74,23 @@ class PreferencesTests(unittest.TestCase):
         self.save(storage="session", key="new-temp")
         self.restart()
         self.assertEqual(self.read()["source"], "none")
+
+    def test_file_key_is_encrypted_survives_restart_and_is_removed_on_clear(self):
+        if sys.platform != "win32":
+            self.skipTest("encrypted file storage relies on Windows DPAPI")
+        self.save(endpoint="https://example.org/a", storage="file", key="local-secret")
+        self.assertEqual(self.read()["source"], "file")
+        self.assertNotIn(b"local-secret", self.path.read_bytes())
+        sealed = self.path.with_name("credentials.json").read_bytes()
+        self.assertNotIn(b"local-secret", sealed)
+        self.restart()
+        with self.library.db() as c:
+            prefs = self.library.preferences
+            self.assertEqual(prefs.resolve(prefs.read(c)), "local-secret")
+        self.assertEqual(self.save(clearKey=True)["source"], "none")
+        self.restart()
+        self.assertEqual(self.read()["source"], "none")
+        self.assertFalse(self.path.with_name("credentials.json").exists())
 
     def test_env_key_is_not_forwarded(self):
         with patch.dict(os.environ, OPENAI_API_KEY="not-for-third-parties"):
@@ -218,6 +236,73 @@ class PreferencesTests(unittest.TestCase):
             self.assertEqual(result.status_code, 200)
             self.assertEqual(seen[-1][:2], ("https://second.test", "second-secret"))
             self.assertEqual(seen[-1][3]["model"], "fiction")
+
+    def test_default_provider_controls_unassigned_roles_and_batch(self):
+        conf = self.save(
+            model="root", endpoint="https://root.test/v1",
+            providers={"svc": {"name": "DeepSeek", "endpoint": "https://deepseek.test/v1",
+                               "model": "deepseek-chat", "key": "provider-secret"}},
+            defaultProvider="svc", roles={"总编": "planner"},
+        )
+        with self.library.db() as c:
+            prefs = self.library.preferences
+            call = prefs.client(prefs.read(c))
+            batch = prefs.client(prefs.read(c), "batch-model")
+        seen = []
+        def send(client, path, data=None, timeout=None):
+            seen.append((client.base, client.key, data["model"]))
+            return {"choices": [{"message": {"content": "OK"}}]}
+        with patch.object(Model, "send", send):
+            call("总编", "规划", {})
+            call("试读", "试读", {})
+            batch("试读", "试读", {})
+        self.assertEqual(seen, [
+            ("https://deepseek.test/v1", "provider-secret", "planner"),
+            ("https://deepseek.test/v1", "provider-secret", "deepseek-chat"),
+            ("https://deepseek.test/v1", "provider-secret", "batch-model"),
+        ])
+        catalog = self.http.get("/api/serials").get_json()
+        self.assertEqual(catalog["model"], "deepseek-chat")
+        self.assertEqual(catalog["provider"], "deepseek.test")
+        response = self.http.post(self.url, json={"version": conf["version"], "providers": {}})
+        self.assertEqual(response.status_code, 400)
+
+    def test_temperature_falls_from_role_to_service_to_global(self):
+        conf = self.save(
+            model="root", endpoint="https://root.test/v1", temperature=0.7,
+            providers={
+                "hot": {"name": "甲", "endpoint": "https://hot.test/v1", "model": "hot-model",
+                        "temperature": 0.3},
+                "plain": {"name": "乙", "endpoint": "https://plain.test/v1", "model": "plain-model"},
+            },
+            roles={"主笔": "hot-model", "试读": "plain-model", "总编": "root"},
+            roleProviders={"主笔": "hot", "试读": "plain"},
+            roleTemperatures={"主笔": 1.1},
+        )
+        with self.library.db() as c:
+            call = self.library.preferences.client(self.library.preferences.read(c))
+        seen = []
+        def send(client, path, data=None, timeout=None):
+            seen.append((client.base, data["model"], data.get("temperature")))
+            return {"choices": [{"message": {"content": "OK"}}]}
+        with patch.object(Model, "send", send):
+            for role in ("主笔", "试读", "总编"):
+                call(role, "测试", {})
+        self.assertEqual(seen, [
+            ("https://hot.test/v1", "hot-model", 1.1),
+            ("https://plain.test/v1", "plain-model", 0.7),
+            ("https://root.test/v1", "root", 0.7),
+        ])
+        for bad in ({"roleTemperatures": {"作家": 1}}, {"roleTemperatures": {"总编": 3}},
+                    {"providers": {"hot": {"name": "甲", "endpoint": "https://hot.test/v1",
+                                           "temperature": "high"}}}):
+            with self.subTest(bad=bad):
+                self.assertEqual(
+                    self.http.post(self.url, json={"version": self.read()["version"], **bad}).status_code,
+                    400,
+                )
+        self.save(roles={"主笔": "", "试读": "plain-model", "总编": "root"})
+        self.assertEqual(self.read()["roleTemperatures"], {})
 
     def test_remove_service_key_and_reject_dangling_roles(self):
         profile = dict(name="服务", endpoint="https://other.test/v1", model="another")

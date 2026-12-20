@@ -91,6 +91,17 @@
   min-width: 0;
   margin: 0;
 }
+.wh-settings .wh-model-row .wh-model-picker {
+  flex: 0 1 190px;
+  min-width: 0;
+  margin: 0;
+}
+.wh-settings .wh-default-row {
+  margin: -4px 0 16px;
+}
+.wh-settings .wh-default-row button {
+  white-space: nowrap;
+}
 .wh-settings .wh-test-row {
   align-items: center;
   color: var(--sub);
@@ -192,6 +203,11 @@
 .wh-route-summary p {
   margin: 4px 0 0;
 }
+.wh-route-summary select {
+  display: block;
+  width: 100%;
+  margin-top: 6px;
+}
 .wh-route-heading {
   margin-top: 18px;
   padding-top: 14px;
@@ -246,8 +262,11 @@
 }
 .wh-route-fields {
   display: grid;
-  grid-template-columns: minmax(100px, 0.8fr) minmax(150px, 1.4fr) auto;
+  grid-template-columns: minmax(90px, 0.7fr) minmax(130px, 1.3fr) 74px auto;
   gap: 8px;
+}
+.wh-route-fields .wh-route-heat {
+  padding: 8px 4px;
 }
 .wh-route-fields input,
 .wh-route-fields select {
