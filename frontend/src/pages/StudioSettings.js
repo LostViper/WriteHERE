@@ -27,7 +27,7 @@ const editable = (prefs, defaults = false) => {
 export default function StudioSettings({ initial, startTab, onClose, onSaved }) {
   const blankCredentials = () => ({
     key: '',
-    storage: initial.keychain ? 'keychain' : 'session',
+    storage: initial.keychain ? 'keychain' : initial.file ? 'file' : 'session',
     clearKey: false,
   });
   const [draft, setDraft] = useState(() => ({ ...editable(initial), ...blankCredentials() }));
@@ -43,6 +43,11 @@ export default function StudioSettings({ initial, startTab, onClose, onSaved }) 
       ))}
     </datalist>
   ));
+  const assignedModels = Object.entries(draft.roles)
+    .filter(([role]) => (draft.roleProviders[role] || draft.defaultProvider || '') === active)
+    .map(([, name]) => name);
+  const currentModel = active ? draft.providers[active]?.model : draft.model;
+  const modelChoices = [...new Set([...(models[active] || []), currentModel, ...assignedModels].filter(Boolean))];
   function set(name, value) {
     setDraft((prev) => ({ ...prev, [name]: value }));
     setNotice(null);
@@ -75,8 +80,9 @@ export default function StudioSettings({ initial, startTab, onClose, onSaved }) 
           name: '',
           endpoint: '',
           model: '',
+          temperature: null,
           key: '',
-          storage: initial.keychain ? 'keychain' : 'session',
+          storage: initial.keychain ? 'keychain' : initial.file ? 'file' : 'session',
           clearKey: false,
         },
       },
@@ -96,7 +102,8 @@ export default function StudioSettings({ initial, startTab, onClose, onSaved }) 
           delete roles[role];
         }
       }
-      return { ...prev, providers, roles, roleProviders };
+      const defaultProvider = draft.defaultProvider === active ? '' : draft.defaultProvider;
+      return { ...prev, providers, roles, roleProviders, defaultProvider };
     });
     setActive('');
     setNotice(null);
@@ -129,12 +136,21 @@ export default function StudioSettings({ initial, startTab, onClose, onSaved }) 
     setNotice(null);
     setLoading(role || action);
     try {
+      const defaultStorage = initial.keychain ? 'keychain' : initial.file ? 'file' : 'session';
       const data = {
         ...draft,
         version: initial.version,
         testRole: role,
         targetProvider: role ? draft.roleProviders[role] || '' : active,
       };
+      // The select only records a value once changed, so send the option it displays.
+      if (data.key && !data.storage) data.storage = defaultStorage;
+      data.providers = Object.fromEntries(
+        Object.entries(data.providers).map(([id, p]) => [
+          id,
+          p.key && !p.storage ? { ...p, storage: defaultStorage } : p,
+        ])
+      );
       if (action === 'models' && !active && !data.model.trim()) data.model = initial.model;
       const result = await serialRequest('/settings' + (action === 'save' ? '' : '/' + action), data);
       if (action === 'save') {
@@ -143,7 +159,7 @@ export default function StudioSettings({ initial, startTab, onClose, onSaved }) 
       }
       if (action === 'models') {
         setModels((prev) => ({ ...prev, [active]: result.models }));
-        setNotice({ text: '已获取 ' + result.models.length + ' 个模型，可在模型名输入框中选择。' });
+        setNotice({ text: '已获取 ' + result.models.length + ' 个模型，可在下拉列表中选择，或继续手动填写模型 ID。' });
       } else {
         setNotice({ text: (role || (active ? '此服务' : '默认模型')) + '已成功返回文本。' });
       }
@@ -192,6 +208,7 @@ export default function StudioSettings({ initial, startTab, onClose, onSaved }) 
               initial={initial}
               draft={draft}
               update={active ? updateProvider : updateRoot}
+              setDefault={(pid) => updateRoot({ defaultProvider: pid })}
               active={active}
               switchTo={(pid) => {
                 setActive(pid);
@@ -203,6 +220,7 @@ export default function StudioSettings({ initial, startTab, onClose, onSaved }) 
               loading={loading}
               number={number}
               showRoles={() => setTab(1)}
+              modelChoices={modelChoices}
             />
           )}
           {tab === 1 && (

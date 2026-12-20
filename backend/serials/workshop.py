@@ -54,6 +54,7 @@ class Model:
         self.roles = conf.get("roles", {})
         self.routes = {}
         self.temperature = conf.get("temperature")
+        self.roleTemperatures = conf.get("roleTemperatures", {})
         self.timeout = conf.get("timeout", 180)
         if not key and self.base == "https://api.openai.com/v1":
             raise WorkshopError("请到工坊设置填写 API Key，或为本次任务提供密钥。")
@@ -105,8 +106,11 @@ class Model:
                 {"role": "user", "content": dump(materials)},
             ],
         }
-        if target.temperature is not None:
-            data["temperature"] = target.temperature
+        # A role setting wins, then its service, then the workshop-wide value.
+        temperature = target.roleTemperatures.get(role)
+        temperature = target.temperature if temperature is None else temperature
+        if temperature is not None:
+            data["temperature"] = temperature
         testing = role == "连接测试"
         try:
             response = target.send(

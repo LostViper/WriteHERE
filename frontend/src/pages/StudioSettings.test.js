@@ -5,7 +5,7 @@ import StudioSettings from './StudioSettings';
 
 jest.mock('../utils/api', () => ({serialRequest: jest.fn()}));
 
-const defaults = {model:'standard', endpoint:'https://standard.test/v1', roles:{},roleProviders:{},providers:{}, temperature:null, timeout:180};
+const defaults = {model:'standard', endpoint:'https://standard.test/v1', roles:{},roleProviders:{},providers:{}, defaultProvider:'', roleTemperatures:{}, temperature:null, timeout:180};
 const initial = {
   ...defaults, version:1, keychain:true, source:'keychain', roleNames:['总编','主笔','连续性编辑'], defaults,
   providers:{writer:{name:'百炼',endpoint:'https://writer.test/v1',source:'keychain',model:'qwen4-max'}},
@@ -69,6 +69,61 @@ test('default service credentials and model are preserved in the submitted draft
   expect(serialRequest).toHaveBeenLastCalledWith('/settings',expect.objectContaining({
     key:'primary-secret',model:'deepseek-chat',storage:'keychain'
   }));
+});
+test('default service can select any fetched model without auto-selecting the first',async()=>{
+  await click(button('模型服务'));
+  serialRequest.mockResolvedValueOnce({models:['first-model','second-model']});
+  await click(button('获取模型'));
+  expect(find('默认模型').value).toBe('standard');
+  change(find('选择默认模型'),'second-model');
+  expect(find('默认模型').value).toBe('second-model');
+  await click(button('保存设置'));
+  expect(serialRequest).toHaveBeenLastCalledWith('/settings',expect.objectContaining({model:'second-model'}));
+});
+test('a configured provider can become the default service',async()=>{
+  change(find('默认服务'),'writer');
+  expect(find('主笔模型').placeholder).toBe('跟随 qwen4-max');
+  await click(button('保存设置'));
+  expect(serialRequest).toHaveBeenLastCalledWith('/settings',expect.objectContaining({defaultProvider:'writer'}));
+});
+test('the service page shows and changes the default service',async()=>{
+  await click(button('模型服务'));
+  change(find('管理服务'),'writer');
+  expect(find('管理服务').selectedOptions[0].textContent).toBe('百炼');
+  await click(button('将「百炼」设为默认服务'));
+  expect(find('管理服务').selectedOptions[0].textContent).toBe('百炼（当前默认）');
+  change(find('管理服务'),'');
+  expect(find('管理服务').selectedOptions[0].textContent).toBe('内置服务 · standard');
+  await click(button('改回内置服务'));
+  expect(find('管理服务').selectedOptions[0].textContent).toBe('内置服务 · standard（当前默认）');
+  change(find('管理服务'),'writer');
+  await click(button('将「百炼」设为默认服务'));
+  await click(button('保存设置'));
+  expect(serialRequest).toHaveBeenLastCalledWith('/settings',expect.objectContaining({defaultProvider:'writer'}));
+});
+test('service and role temperatures are sent with the saved settings',async()=>{
+  change(find('主笔服务'),'writer');
+  change(find('主笔温度'),'1.1');
+  expect(find('连续性编辑温度').disabled).toBe(true);
+  expect(find('总编温度').placeholder).toBe('温度');
+  expect(find('主笔温度').value).toBe('1.1');
+  await click(button('保存设置'));
+  expect(serialRequest).toHaveBeenLastCalledWith('/settings',expect.objectContaining({roleTemperatures:{'主笔':1.1}}));
+  await click(button('模型服务'));
+  change(find('管理服务'),'writer');
+  change(find('服务采样温度'),'0.3');
+  await click(button('保存设置'));
+  const data=serialRequest.mock.calls.at(-1)[1];
+  expect(data.providers.writer.temperature).toBe(0.3);
+  expect(data.roleTemperatures).toEqual({'主笔':1.1});
+});
+test('an untouched storage select submits the option it displays',async()=>{
+  act(()=>root.unmount());
+  root=createRoot(container);
+  act(()=>root.render(<StudioSettings initial={{...initial,keychain:false,file:true}} startTab={0} onClose={()=>{}} onSaved={()=>{}} />));
+  change(find('服务密钥'),'file-secret');
+  await click(button('保存设置'));
+  expect(serialRequest).toHaveBeenLastCalledWith('/settings',expect.objectContaining({key:'file-secret',storage:'file'}));
 });
 test('a new service has independent credentials, listing and clear-on-endpoint-change', async()=>{
   await click(button('模型服务'));

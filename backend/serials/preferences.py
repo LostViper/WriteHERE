@@ -35,8 +35,16 @@ def defaults():
         roles={},
         providers={},
         roleProviders={},
+        defaultProvider="",
+        roleTemperatures={},
         temperature=None,
     )
+
+
+def temperature(value, label):
+    if value is not None and (type(value) not in (int, float) or not 0 <= value <= 2):
+        raise WorkshopError(f"{label}须为 0 至 2 的数值或留空。")
+    return value
 
 
 def short(value, label, size=200):
@@ -80,9 +88,7 @@ def validate(data, current):
     for k, (lo, hi) in LIMITS.items():
         if type(conf[k]) is not int or not lo <= conf[k] <= hi:
             raise WorkshopError(f"{k} 应为 {lo} 至 {hi} 的整数。")
-    temp = conf["temperature"]
-    if temp is not None and (type(temp) not in (int, float) or not 0 <= temp <= 2):
-        raise WorkshopError("温度须为 0 至 2 的数值或留空。")
+    temperature(conf["temperature"], "温度")
     if not isinstance(conf["guide"], str) or len(conf["guide"]) > 2000:
         raise WorkshopError("通用写作要求最多 2000 字。")
     if type(conf["autoStyle"]) is not bool:
@@ -105,7 +111,13 @@ def validate(data, current):
             "name": name,
             "endpoint": endpoint(raw.get("endpoint", "")),
             "model": short(raw.get("model", ""), "服务模型"),
+            "temperature": temperature(raw.get("temperature"), "服务温度"),
         }
+    default_provider = conf["defaultProvider"]
+    if not isinstance(default_provider, str) or (
+        default_provider and default_provider not in conf["providers"]
+    ):
+        raise WorkshopError("请选择一个仍然可用的默认服务。")
     choices = conf["roleProviders"]
     if not isinstance(choices, dict) or not set(choices) <= set(ROLE_NAMES):
         raise WorkshopError("请检查角色对应的服务。")
@@ -117,6 +129,14 @@ def validate(data, current):
             if pid not in conf["providers"]:
                 raise WorkshopError(f"请为{role}选择可用服务，或清空角色模型。")
             conf["roleProviders"][role] = pid
+    role_temperatures = conf["roleTemperatures"]
+    if not isinstance(role_temperatures, dict) or not set(role_temperatures) <= set(ROLE_NAMES):
+        raise WorkshopError("请检查角色温度。")
+    conf["roleTemperatures"] = {
+        role: temperature(value, "角色温度")
+        for role, value in role_temperatures.items()
+        if role in conf["roles"]
+    }
     return conf
 
 
@@ -125,7 +145,7 @@ def credential(target, previous, raw):
     key = short(raw.get("key", ""), "API Key", 2048)
     if key and (not key.isascii() or any(ch.isspace() for ch in key)):
         raise WorkshopError("API Key 只能包含非空白的 ASCII 字符。")
-    if key and raw.get("storage", "session") not in ("keychain", "session"):
+    if key and raw.get("storage", "session") not in ("keychain", "session", "file"):
         raise WorkshopError("密钥保存方式无效。")
     if (not key and not raw.get("clearKey") and previous.get("ref")
             and target["endpoint"] == previous["endpoint"]):
@@ -138,8 +158,8 @@ def stored_refs(conf):
 
 
 class Preferences:
-    def __init__(self):
-        self.secrets = Credentials()
+    def __init__(self, path=None):
+        self.secrets = Credentials(path)
 
     def read(self, c):
         row = c.execute("SELECT data FROM preferences WHERE id=1").fetchone()
@@ -153,7 +173,7 @@ class Preferences:
         saved = service.copy()
         ref = saved.pop("ref", None)
         mode = saved.pop("mode", None)
-        if mode == "session" and not self.secrets.get(ref, mode):
+        if mode in ("session", "file") and not self.secrets.get(ref, mode):
             mode = None
         address = service["endpoint"]
         source = mode or ("environment" if primary and self.env_key(address) else "none")
@@ -168,7 +188,8 @@ class Preferences:
     def public(self, conf):
         data = self.public_service(conf, primary=True)
         data["providers"] = {pid: self.public_service(p) for pid, p in conf["providers"].items()}
-        return dict(**data, keychain=self.secrets.keychain, roleNames=ROLE_NAMES, defaults=defaults())
+        return dict(**data, keychain=self.secrets.keychain, file=bool(self.secrets.file),
+                    roleNames=ROLE_NAMES, defaults=defaults())
 
     def resolve(self, conf, override="", *, primary=True):
         if override:
@@ -214,20 +235,24 @@ class Preferences:
         return self.public(conf)
 
     def service(self, conf, pid, model, key=""):
+        pid = pid or conf.get("defaultProvider", "")
         if not pid:
             return Model(model or conf["model"], self.resolve(conf, key), conf)
         if pid not in conf["providers"]:
             raise WorkshopError("找不到指定的模型服务。")
         p = conf["providers"][pid]
-        return Model(model or p["model"], self.resolve(p, key, primary=False),
-                     {**p, "timeout": conf["timeout"], "temperature": conf["temperature"]})
+        return Model(model or p["model"] or conf["model"], self.resolve(p, key, primary=False),
+                     {**p, "roles": conf["roles"], "timeout": conf["timeout"],
+                      "roleTemperatures": conf["roleTemperatures"],
+                      "temperature": p["temperature"] if p["temperature"] is not None
+                      else conf["temperature"]})
 
     def probe(self, old, data, *, listing=False):
         conf, key = self.candidate(old, data)
         role = data.get("testRole")
         if role is not None and role not in ROLE_NAMES:
             raise WorkshopError("请检查测试角色。")
-        pid = conf["roleProviders"].get(role, "") if role else data.get("targetProvider", "")
+        pid = (conf["roleProviders"].get(role, "") or conf.get("defaultProvider", "")) if role else data.get("targetProvider", "")
         if not isinstance(pid, str) or (pid and pid not in conf["providers"]):
             raise WorkshopError("请选择有效的模型服务。")
         if pid:
@@ -252,4 +277,4 @@ class Preferences:
         pid = conf["roleProviders"].get("主笔", "")
         if pid and key:
             raise WorkshopError("主笔使用独立服务，请在工坊设置中为该服务填写密钥。")
-        return self.service(conf, pid, conf["roles"].get("主笔", conf["model"]), key)
+        return self.service(conf, pid, conf["roles"].get("主笔", ""), key)

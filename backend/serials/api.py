@@ -35,7 +35,7 @@ class Library:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.provider = provider
-        self.preferences = Preferences()
+        self.preferences = Preferences(self.path.with_name("credentials.json"))
         with self.db() as c:
             c.executescript("""
             CREATE TABLE IF NOT EXISTS books(
@@ -218,7 +218,7 @@ class Library:
                     or not 800 <= length <= 6000
                 ):
                     raise WorkshopError("每批 1 至 10 章，每章 800 至 6000 字。")
-                model = field(data, "model", 200) or conf["model"]
+                model = field(data, "model", 200)
                 key = field(data, "key", 2048)
                 call = (
                     self.preferences.client(conf, model, key)
@@ -380,12 +380,13 @@ def serial_api(library):
                 for r in c.execute("SELECT id,meta FROM books ORDER BY rowid")
             ]
             conf = library.preferences.public(library.preferences.read(c))
+        default = conf["providers"].get(conf.get("defaultProvider"), conf)
         return jsonify(
             books=books,
             preferences=conf,
-            model=conf["model"],
-            configured=conf["configured"],
-            provider=urlsplit(conf["endpoint"]).hostname,
+            model=default["model"] or conf["model"],
+            configured=default["configured"],
+            provider=urlsplit(default["endpoint"]).hostname,
         )
 
     @bp.route("/<book>", methods=["GET", "POST"])
