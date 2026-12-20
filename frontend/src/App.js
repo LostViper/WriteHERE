@@ -1,5 +1,5 @@
 import React from 'react';
-import { Routes, Route } from 'react-router-dom';
+import { Routes, Route, useLocation } from 'react-router-dom';
 import { ThemeProvider, createTheme } from '@mui/material/styles';
 import { CssBaseline } from '@mui/material';
 
@@ -13,6 +13,7 @@ import StoryGenerationPage from './pages/StoryGenerationPage';
 import ReportGenerationPage from './pages/ReportGenerationPage';
 import ResultsPage from './pages/ResultsPage';
 import AboutPage from './pages/AboutPage';
+import Studio from './pages/Studio';
 
 // Create a theme inspired by Anthropic/OpenAI/Perplexity
 const theme = createTheme({
@@ -166,13 +167,15 @@ const theme = createTheme({
 });
 
 function App() {
+  const inStudio = useLocation().pathname === '/studio';
   return (
     <ThemeProvider theme={theme}>
       <CssBaseline />
       <div style={{ display: 'flex', flexDirection: 'column', minHeight: '100vh' }}>
-        <Header />
-        <main style={{ flexGrow: 1, padding: '20px' }}>
+        {!inStudio && <Header />}
+        <main style={{ flexGrow: 1, padding: inStudio ? 0 : '20px' }}>
           <Routes>
+            <Route path="/studio" element={<Studio />} />
             <Route path="/" element={<HomePage />} />
             <Route path="/story-generation" element={<StoryGenerationPage />} />
             <Route path="/report-generation" element={<ReportGenerationPage />} />
@@ -180,7 +183,7 @@ function App() {
             <Route path="/about" element={<AboutPage />} />
           </Routes>
         </main>
-        <Footer />
+        {!inStudio && <Footer />}
       </div>
     </ThemeProvider>
   );

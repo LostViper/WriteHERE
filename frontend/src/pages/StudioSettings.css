@@ -1,0 +1,177 @@
+.wh-bar .wh-settings-trigger {
+  color: var(--sea);
+  font-weight: 500;
+  padding: 8px 10px;
+}
+.wh-settings .MuiDialogTitle-root {
+  padding: 20px 24px 10px;
+}
+.wh-settings .MuiDialogContent-root {
+  min-height: min(410px, 52vh);
+  padding: 22px 24px 15px;
+}
+.wh-settings fieldset {
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+  border: 0;
+}
+.wh-settings .wh-set-tabs {
+  display: flex;
+  gap: 10px;
+  padding: 0 24px;
+  border-bottom: 1px solid var(--rule);
+}
+.wh-settings .wh-set-tabs button {
+  font-size: 14px;
+  white-space: nowrap;
+  padding: 10px 9px;
+  border-radius: 0;
+  color: var(--sub);
+  border-bottom: 2px solid transparent;
+}
+.wh-settings .wh-set-tabs button[aria-pressed='true'] {
+  border-color: var(--sea);
+  color: var(--sea);
+  font-weight: 600;
+}
+.wh-settings label {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink);
+  margin-bottom: 16px;
+}
+.wh-settings input,
+.wh-settings select,
+.wh-settings textarea {
+  margin-top: 5px;
+  font-weight: 400;
+  font-size: 14px;
+  padding: 9px 11px;
+}
+.wh-settings input[type='range'] {
+  padding: 8px 0;
+  accent-color: var(--sea);
+}
+.wh-settings .wh-sample {
+  font-family: var(--paper);
+  padding: 20px;
+  background: #f4f6f2;
+  border-radius: 10px;
+}
+.wh-settings p {
+  margin: 0 0 16px;
+  font-size: 12px;
+}
+.wh-settings label + p,
+.wh-settings .wh-key-row {
+  margin-top: -10px;
+}
+.wh-settings .wh-key-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  color: var(--sub);
+  font-size: 12px;
+  margin-bottom: 16px;
+}
+.wh-settings .wh-key-row button {
+  color: #97482d;
+  padding: 0 5px;
+  font-size: 12px;
+}
+.wh-settings .wh-model-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.wh-settings .wh-model-row label {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+}
+.wh-settings .wh-test-row {
+  align-items: center;
+  color: var(--sub);
+  font-size: 12px;
+  margin: 0;
+}
+.wh-settings button.wh-outline {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--sea);
+  border: 1px solid #c9d8d4;
+  padding: 9px 14px;
+  flex-shrink: 0;
+}
+.wh-set-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 14px;
+}
+.wh-settings .MuiDialogActions-root {
+  padding: 14px 24px;
+  border-top: 1px solid var(--rule);
+}
+.wh-settings .wh-primary {
+  width: auto;
+  margin: 0;
+  padding: 9px 18px;
+}
+.wh-settings .wh-set-feedback {
+  padding: 10px 24px;
+  background: var(--soft);
+  color: var(--sea);
+  font-size: 13px;
+}
+.wh-settings .wh-set-feedback.error {
+  background: #fff1e6;
+  color: #9f4217;
+}
+@media (max-width: 650px) {
+  .wh-bar .wh-settings-trigger span,
+  .wh-settings .wh-set-tabs button svg {
+    display: none;
+  }
+  .wh-bar .wh-settings-trigger {
+    padding: 6px;
+  }
+  .wh-bar .wh-library {
+    max-width: 24vw;
+  }
+  .wh-settings .MuiDialog-paper {
+    width: calc(100% - 20px);
+    margin: 10px;
+    max-height: calc(100% - 30px);
+  }
+  .wh-settings .wh-set-tabs {
+    justify-content: space-between;
+    gap: 1px;
+    padding: 0 12px;
+  }
+  .wh-settings .wh-set-tabs button {
+    font-size: 13px;
+    padding: 9px 3px;
+  }
+  .wh-settings .MuiDialogContent-root,
+  .wh-settings .MuiDialogActions-root,
+  .wh-settings .MuiDialogTitle-root {
+    padding: 14px;
+  }
+  .wh-settings .wh-primary {
+    padding: 9px 12px;
+  }
+  .wh-set-pair {
+    gap: 0 9px;
+  }
+  .wh-set-pair label {
+    font-size: 12px;
+  }
+  .wh-set-pair input {
+    min-width: 0;
+  }
+  .wh-settings .MuiDialogActions-root {
+    font-size: 13px;
+  }
+}

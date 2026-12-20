@@ -1,0 +1,126 @@
+.wh-reader-feedback {
+  margin: -14px 0 25px;
+  padding: 12px 0;
+  border-block: 1px solid var(--rule);
+  color: var(--sub);
+  font-size: 12px;
+}
+.wh-reactions,
+.wh-style-filters,
+.wh-style-row,
+.wh-trends > div {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  font-size: 13px;
+  color: var(--sub);
+}
+.wh-reactions {
+  justify-content: space-between;
+  margin: 0 0 6px;
+}
+.wh-reactions button {
+  gap: 4px;
+  padding: 6px 4px;
+}
+.wh-reactions > span {
+  color: var(--ink);
+  font-weight: 600;
+}
+.wh-reactions svg.MuiSvgIcon-root {
+  font-size: 17px;
+}
+.wh-reactions button[aria-pressed='true'],
+.wh-style-filters button[aria-pressed='true'] {
+  color: var(--sea);
+  background: var(--soft);
+}
+.wh article .wh-selectable {
+  cursor: pointer;
+  border-radius: 4px;
+}
+.wh-selectable:hover,
+.wh-selectable:focus-visible,
+.wh-selectable[aria-expanded='true'] {
+  background: #f4f7f5;
+  box-shadow: 0 0 0 5px #f4f7f5;
+  outline-color: var(--sea);
+}
+.wh-selectable[aria-expanded='true'] + .wh-reactions {
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--rule);
+  margin-bottom: 16px;
+}
+.wh-style-quote {
+  padding: 10px 14px;
+  margin: 10px 0 15px;
+  background: #f7f8f6;
+  border-left: 3px solid #dce4de;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 200px;
+  overflow: auto;
+  font: 15px/1.8 var(--paper);
+}
+.wh-after {
+  border-left-color: var(--sea);
+  background: #f0f6f3;
+}
+.wh-style {
+  overflow-wrap: anywhere;
+}
+.wh-style-row,
+.wh-trends > div {
+  justify-content: space-between;
+}
+.wh-style-row h2,
+.wh-style strong {
+  color: var(--ink);
+}
+.wh-style-row button {
+  color: var(--sea);
+}
+.wh-style .wh-primary {
+  width: fit-content;
+  padding: 9px 14px;
+}
+.wh-trends > div,
+.wh-evidence {
+  border-bottom: 1px solid var(--rule);
+  padding: 10px 0;
+}
+.wh-trends strong {
+  margin-right: auto;
+  margin-left: 10px;
+}
+.wh-style-filters button {
+  padding: 5px 12px;
+}
+.wh-style details {
+  margin-top: 6px;
+}
+.wh-style p {
+  margin: 8px 0 12px;
+}
+.wh-modal .wh-warning {
+  color: #a4432d;
+}
+@media (min-width: 951px) and (max-width: 1270px),
+  (min-width: 721px) and (max-width: 875px),
+  (max-width: 550px) {
+  .wh-reactions button span {
+    display: none;
+  }
+  .wh-reactions button {
+    padding: 6px;
+  }
+  .wh-reactions {
+    gap: 1px;
+  }
+}
+@media (max-width: 390px) {
+  .wh-reactions button {
+    padding: 5px 3px;
+  }
+}

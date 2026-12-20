@@ -14,10 +14,15 @@ import signal
 import argparse
 from pathlib import Path
 from datetime import datetime
+if __package__:
+    from .serials.api import Library, serial_api
+else:
+    from serials.api import Library, serial_api
 
 # Parse command-line arguments
 parser = argparse.ArgumentParser(description='Backend server for WriteHERE application')
 parser.add_argument('--port', type=int, default=5001, help='Port to run the server on')
+parser.add_argument('--local', action='store_true', help='Loopback only, without debug reload')
 args = parser.parse_args()
 
 app = Flask(__name__)
@@ -34,6 +39,8 @@ socketio = SocketIO(app,
 task_storage = {}
 RESULTS_DIR = os.path.join(os.path.dirname(__file__), 'results')
 os.makedirs(RESULTS_DIR, exist_ok=True)
+app.register_blueprint(serial_api(Library(os.getenv(
+    "WRITEHERE_LIBRARY", os.path.join(RESULTS_DIR, "serials.sqlite3")))))
 
 def reload_task_storage():
     """Reload task storage from the file system"""
@@ -1065,4 +1072,5 @@ def handle_subscribe(data):
     emit('task_update', {'taskId': task_id, 'taskGraph': initial_graph})
 
 if __name__ == '__main__':
-    socketio.run(app, debug=True, host="0.0.0.0", port=args.port, allow_unsafe_werkzeug=True)
+    socketio.run(app, debug=not args.local, host="127.0.0.1" if args.local else "0.0.0.0",
+                 port=args.port, allow_unsafe_werkzeug=True)

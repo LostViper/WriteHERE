@@ -20,6 +20,10 @@ Our evaluations show that this approach consistently outperforms state-of-the-ar
   <img src="overview.png" alt="WriteHERE Architecture Overview">
 </p>
 
+## 中文长篇工坊
+
+运行 `./start_studio.sh`，打开[本机长篇工坊](http://127.0.0.1:3000/studio)。内置贞观工业化群像小说《贞观机事》，可离线试读、批注、改稿、选择分支和导出。配置模型后可生成提案、自动续写、学习文风、逐章审稿并定期复盘。详见[使用说明](docs/serial-fiction/studio.md)。
+
 ## 🎉 News
 
 - **[Sep 2025]** Our paper has been accepted as an oral presentation at EMNLP 2025. See you in Suzhou! 🎊

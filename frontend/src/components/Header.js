@@ -18,7 +18,6 @@ import {
 import { Link as RouterLink } from 'react-router-dom';
 import MenuIcon from '@mui/icons-material/Menu';
 import CloseIcon from '@mui/icons-material/Close';
-import CreateIcon from '@mui/icons-material/Create';
 import EditNoteIcon from '@mui/icons-material/EditNote';
 
 const Header = () => {
@@ -32,6 +31,7 @@ const Header = () => {
 
   const menuItems = [
     { text: 'Home', path: '/' },
+    { text: '长篇工坊', path: '/studio' },
     { text: 'Story Generation', path: '/story-generation' },
     { text: 'Report Generation', path: '/report-generation' },
     { text: 'About', path: '/about' }

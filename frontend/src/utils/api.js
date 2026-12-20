@@ -19,6 +19,11 @@ const apiClient = axios.create({
   timeout: 30000 // 30 seconds timeout
 });
 
+export const serialRequest = (path = '', data) =>
+  apiClient({ url: '/serials' + path, method: data ? 'post' : 'get', data,
+    ...(path.endsWith('/rewrite') ? {timeout: 610000} : {}) }).then(res => res.data);
+export const manuscriptURL = book => API_BASE_URL + '/serials/' + book + '/export';
+
 /**
  * Test the API connection
  * @returns {Promise} - Promise that resolves with ping result
