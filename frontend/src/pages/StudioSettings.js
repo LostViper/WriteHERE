@@ -10,6 +10,7 @@ import {
   MenuBookOutlined,
 } from '@mui/icons-material';
 import { serialRequest } from '../utils/api';
+import { RoleEditor, ServiceEditor } from './StudioModels';
 import './StudioSettings.css';
 
 const sections = [
@@ -18,54 +19,92 @@ const sections = [
   ['写作默认值', Tune],
   ['阅读', MenuBookOutlined],
 ];
-const keyLabels = {
-  keychain: '已存入本机钥匙串',
-  session: '仅本次服务有效',
-  environment: '使用环境变量',
-  none: '尚未配置密钥',
-};
-const endpoint = (value) =>
-  value
-    .trim()
-    .replace(/\/+$/, '')
-    .replace(/\/chat\/completions$/, '');
 const editable = (prefs, defaults = false) => {
   const values = defaults ? prefs.defaults : prefs;
   return Object.fromEntries(Object.keys(prefs.defaults).map((k) => [k, values[k]]));
 };
 
 export default function StudioSettings({ initial, startTab, onClose, onSaved }) {
-  const [draft, setDraft] = useState(() => editable(initial));
+  const blankCredentials = () => ({
+    key: '',
+    storage: initial.keychain ? 'keychain' : 'session',
+    clearKey: false,
+  });
+  const [draft, setDraft] = useState(() => ({ ...editable(initial), ...blankCredentials() }));
   const [tab, setTab] = useState(startTab);
-  const [key, setKey] = useState('');
-  const [storage, setStorage] = useState(initial.keychain ? 'keychain' : 'session');
-  const [clear, setClear] = useState(false);
-  const [models, setModels] = useState([]);
+  const [active, setActive] = useState('');
+  const [models, setModels] = useState({});
   const [loading, setLoading] = useState('');
   const [notice, setNotice] = useState(null);
-  const changed = endpoint(draft.endpoint) !== initial.endpoint;
-  const hasSaved = ['keychain', 'session'].includes(initial.source);
-  const modelOptions = (
-    <datalist id="wh-model-options">
-      {models.map((item) => (
+  const modelOptions = Object.entries(models).map(([pid, names]) => (
+    <datalist id={'wh-models-' + pid} key={pid || 'default'}>
+      {names.map((item) => (
         <option key={item} value={item} />
       ))}
     </datalist>
-  );
+  ));
   function set(name, value) {
     setDraft((prev) => ({ ...prev, [name]: value }));
     setNotice(null);
-    if (name === 'endpoint') {
-      setModels([]);
-      setKey('');
-      setClear(false);
-    }
+  }
+  function updateRoot(patch) {
+    const next = 'endpoint' in patch ? { ...patch, key: '', clearKey: false } : patch;
+    setDraft((prev) => ({ ...prev, ...next }));
+    if ('endpoint' in patch) setModels((prev) => ({ ...prev, '': [] }));
+    setNotice(null);
+  }
+  function updateProvider(patch) {
+    const next = 'endpoint' in patch ? { ...patch, key: '', clearKey: false } : patch;
+    setDraft((prev) => ({
+      ...prev,
+      providers: {
+        ...prev.providers,
+        [active]: { ...prev.providers[active], ...next },
+      },
+    }));
+    if ('endpoint' in patch) setModels((prev) => ({ ...prev, [active]: [] }));
+    setNotice(null);
+  }
+  function addProvider() {
+    const id = 's' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+    setDraft((prev) => ({
+      ...prev,
+      providers: {
+        ...prev.providers,
+        [id]: {
+          name: '',
+          endpoint: '',
+          model: '',
+          key: '',
+          storage: initial.keychain ? 'keychain' : 'session',
+          clearKey: false,
+        },
+      },
+    }));
+    setActive(id);
+    setNotice(null);
+  }
+  function removeProvider() {
+    setDraft((prev) => {
+      const providers = { ...prev.providers };
+      const roles = { ...prev.roles };
+      const roleProviders = { ...prev.roleProviders };
+      delete providers[active];
+      for (const [role, pid] of Object.entries(roleProviders)) {
+        if (pid === active) {
+          delete roleProviders[role];
+          delete roles[role];
+        }
+      }
+      return { ...prev, providers, roles, roleProviders };
+    });
+    setActive('');
+    setNotice(null);
   }
   function reset() {
-    setDraft(editable(initial, true));
-    setKey('');
-    setClear(false);
-    setModels([]);
+    setDraft({ ...editable(initial, true), ...blankCredentials() });
+    setActive('');
+    setModels({});
     setTab(0);
     setNotice({ text: '已填入默认值，点击保存后生效。' });
   }
@@ -86,21 +125,28 @@ export default function StudioSettings({ initial, startTab, onClose, onSaved }) 
       </label>
     );
   }
-  async function submit(action) {
+  async function submit(action, role) {
     setNotice(null);
-    setLoading(action);
+    setLoading(role || action);
     try {
-      const data = { ...draft, version: initial.version, key, storage, clearKey: clear };
-      if (action === 'models' && !data.model.trim()) data.model = initial.model;
+      const data = {
+        ...draft,
+        version: initial.version,
+        testRole: role,
+        targetProvider: role ? draft.roleProviders[role] || '' : active,
+      };
+      if (action === 'models' && !active && !data.model.trim()) data.model = initial.model;
       const result = await serialRequest('/settings' + (action === 'save' ? '' : '/' + action), data);
       if (action === 'save') {
         onSaved(result);
         return;
       }
       if (action === 'models') {
-        setModels(result.models);
+        setModels((prev) => ({ ...prev, [active]: result.models }));
         setNotice({ text: '已获取 ' + result.models.length + ' 个模型，可在模型名输入框中选择。' });
-      } else setNotice({ text: '默认模型已成功返回文本。' });
+      } else {
+        setNotice({ text: (role || (active ? '此服务' : '默认模型')) + '已成功返回文本。' });
+      }
     } catch (e) {
       setNotice({ error: true, text: e.response?.data?.error || '请求失败，请检查本机服务或网络连接。' });
     } finally {
@@ -142,123 +188,42 @@ export default function StudioSettings({ initial, startTab, onClose, onSaved }) 
         <fieldset disabled={!!loading}>
           {modelOptions}
           {tab === 0 && (
-            <>
-              <label>
-                接口地址（Base URL）
-                <input
-                  type="url"
-                  value={draft.endpoint}
-                  maxLength={500}
-                  onChange={(e) => set('endpoint', e.target.value)}
-                  placeholder="https://api.openai.com/v1"
-                />
-              </label>
-              <p>使用 OpenAI 兼容接口，自动追加 /chat/completions。本机服务也可使用 HTTP。</p>
-              <label>
-                API Key
-                <input
-                  type="password"
-                  autoComplete="new-password"
-                  value={key}
-                  maxLength={2048}
-                  placeholder={
-                    changed
-                      ? '新地址需要重新填写密钥'
-                      : clear
-                        ? '保存后移除原密钥'
-                        : hasSaved
-                          ? '留空保留原密钥，输入新值替换'
-                          : '本机免密服务可留空'
-                  }
-                  onChange={(e) => {
-                    setKey(e.target.value);
-                    setClear(false);
-                    setModels([]);
-                    setNotice(null);
-                  }}
-                />
-              </label>
-              {key ? (
-                <label>
-                  密钥保存方式
-                  <select value={storage} onChange={(e) => setStorage(e.target.value)}>
-                    {initial.keychain && <option value="keychain">macOS 钥匙串 · 重启后仍可用</option>}
-                    <option value="session">仅本次服务 · 后端退出后清除</option>
-                  </select>
-                </label>
-              ) : (
-                <div className="wh-key-row">
-                  <span>
-                    {changed
-                      ? hasSaved
-                        ? '保存新地址会清除旧地址的密钥。'
-                        : '不会沿用旧地址的密钥。'
-                      : clear
-                        ? '保存时将移除本机密钥'
-                        : keyLabels[initial.source]}
-                  </span>
-                  {hasSaved && !changed && (
-                    <button
-                      onClick={() => {
-                        setClear(!clear);
-                        setNotice(null);
-                        setModels([]);
-                      }}
-                    >
-                      {clear ? '撤销移除' : '移除密钥'}
-                    </button>
-                  )}
-                </div>
-              )}
-              <div className="wh-model-row">
-                <label>
-                  默认模型
-                  <input
-                    list="wh-model-options"
-                    value={draft.model}
-                    maxLength={200}
-                    autoComplete="off"
-                    onChange={(e) => set('model', e.target.value)}
-                    placeholder="填写服务商提供的模型 ID"
-                  />
-                </label>
-                <button className="wh-outline" onClick={() => submit('models')}>
-                  {loading === 'models' ? '获取中…' : '获取模型'}
-                </button>
-              </div>
-              <div className="wh-set-pair">
-                {number('timeout', '单次请求超时（秒）', 10, 600)}
-                {number('temperature', '采样温度（可选）', 0, 2, 0.1)}
-              </div>
-              <div className="wh-model-row wh-test-row">
-                <button className="wh-outline" onClick={() => submit('test')}>
-                  {loading === 'test' ? '连接中…' : '测试连接'}
-                </button>
-                <span>发送一条简短测试，可能产生少量费用。不会发送书稿。</span>
-              </div>
-            </>
+            <ServiceEditor
+              initial={initial}
+              draft={draft}
+              update={active ? updateProvider : updateRoot}
+              active={active}
+              switchTo={(pid) => {
+                setActive(pid);
+                setNotice(null);
+              }}
+              add={addProvider}
+              remove={removeProvider}
+              submit={submit}
+              loading={loading}
+              number={number}
+              showRoles={() => setTab(1)}
+            />
           )}
           {tab === 1 && (
-            <>
-              <p>可为各个角色选择同一接口下的不同模型。留空跟随本批默认模型，主笔同时负责修订和重写。</p>
-              <div className="wh-set-pair">
-                {initial.roleNames.map((role) => (
-                  <label key={role}>
-                    {role}
-                    <input
-                      list="wh-model-options"
-                      value={draft.roles[role] || ''}
-                      maxLength={200}
-                      onChange={(e) => set('roles', { ...draft.roles, [role]: e.target.value })}
-                      placeholder={'默认 · ' + draft.model}
-                    />
-                  </label>
-                ))}
-              </div>
-              <button className="wh-outline" onClick={() => set('roles', {})}>
-                全部跟随默认模型
-              </button>
-            </>
+            <RoleEditor
+              initial={initial}
+              draft={draft}
+              update={(patch) => {
+                setDraft((prev) => ({ ...prev, ...patch }));
+                setNotice(null);
+              }}
+              submit={submit}
+              loading={loading}
+              showServices={() => setTab(0)}
+              recommend={(count) =>
+                setNotice({
+                  text: count
+                    ? `已为 ${count} 个未配置角色填入建议，请核对后保存。`
+                    : '没有可自动填入的建议；请先添加对应官方服务。',
+                })
+              }
+            />
           )}
           {tab === 2 && (
             <>

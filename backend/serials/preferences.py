@@ -1,6 +1,7 @@
 """Validated, library-wide preferences. Never persist credentials in book snapshots."""
 
 import json
+import re
 import uuid
 from urllib.parse import urlsplit
 
@@ -32,6 +33,8 @@ def defaults():
         guide="",
         autoStyle=True,
         roles={},
+        providers={},
+        roleProviders={},
         temperature=None,
     )
 
@@ -87,7 +90,51 @@ def validate(data, current):
     if not isinstance(conf["roles"], dict) or not set(conf["roles"]) <= set(ROLE_NAMES):
         raise WorkshopError("请检查角色分工。")
     conf["roles"] = {k: short(v, "角色模型") for k, v in conf["roles"].items() if short(v, "角色模型")}
+    providers = conf["providers"]
+    if not isinstance(providers, dict):
+        raise WorkshopError("请检查模型服务列表。")
+    conf["providers"] = {}
+    for pid, raw in providers.items():
+        if (not isinstance(pid, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}", pid)
+                or pid in ("constructor", "prototype", "default") or not isinstance(raw, dict)):
+            raise WorkshopError("模型服务标识无效。")
+        name = short(raw.get("name", ""), "服务名称", 60)
+        if not name or name == "默认服务" or any(p["name"] == name for p in conf["providers"].values()):
+            raise WorkshopError("各服务名称不能为空或重复。")
+        conf["providers"][pid] = {
+            "name": name,
+            "endpoint": endpoint(raw.get("endpoint", "")),
+            "model": short(raw.get("model", ""), "服务模型"),
+        }
+    choices = conf["roleProviders"]
+    if not isinstance(choices, dict) or not set(choices) <= set(ROLE_NAMES):
+        raise WorkshopError("请检查角色对应的服务。")
+    conf["roleProviders"] = {}
+    for role, pid in choices.items():
+        if not isinstance(pid, str):
+            raise WorkshopError("请检查角色对应的服务。")
+        if pid and role in conf["roles"]:
+            if pid not in conf["providers"]:
+                raise WorkshopError(f"请为{role}选择可用服务，或清空角色模型。")
+            conf["roleProviders"][role] = pid
     return conf
+
+
+def credential(target, previous, raw):
+    """Only the same service ID and normalized URL can retain a stored key."""
+    key = short(raw.get("key", ""), "API Key", 2048)
+    if key and (not key.isascii() or any(ch.isspace() for ch in key)):
+        raise WorkshopError("API Key 只能包含非空白的 ASCII 字符。")
+    if key and raw.get("storage", "session") not in ("keychain", "session"):
+        raise WorkshopError("密钥保存方式无效。")
+    if (not key and not raw.get("clearKey") and previous.get("ref")
+            and target["endpoint"] == previous["endpoint"]):
+        target.update(ref=previous["ref"], mode=previous["mode"])
+    return key
+
+
+def stored_refs(conf):
+    return {p["ref"]: p["mode"] for p in (conf, *conf["providers"].values()) if p.get("ref")}
 
 
 class Preferences:
@@ -102,71 +149,107 @@ class Preferences:
     def env_key(address):
         return (key_from_env() or "") if address == defaults()["endpoint"] else ""
 
-    def public(self, conf):
-        saved = conf.copy()
+    def public_service(self, service, primary=False):
+        saved = service.copy()
         ref = saved.pop("ref", None)
         mode = saved.pop("mode", None)
         if mode == "session" and not self.secrets.get(ref, mode):
             mode = None
-        address = conf["endpoint"]
-        source = mode or ("environment" if self.env_key(address) else "none")
+        address = service["endpoint"]
+        source = mode or ("environment" if primary and self.env_key(address) else "none")
         local = urlsplit(address).hostname in ("localhost", "127.0.0.1", "::1")
         return dict(
             **saved,
             source=source,
-            keychain=self.secrets.keychain,
-            roleNames=ROLE_NAMES,
-            configured=source != "none"
-            or local
-            or (address == defaults()["endpoint"] and settings()["configured"]),
-            defaults=defaults(),
+            configured=source != "none" or local
+            or (primary and address == defaults()["endpoint"] and settings()["configured"]),
         )
 
-    def resolve(self, conf, override=""):
+    def public(self, conf):
+        data = self.public_service(conf, primary=True)
+        data["providers"] = {pid: self.public_service(p) for pid, p in conf["providers"].items()}
+        return dict(**data, keychain=self.secrets.keychain, roleNames=ROLE_NAMES, defaults=defaults())
+
+    def resolve(self, conf, override="", *, primary=True):
         if override:
             return override
         if conf.get("ref"):
             key = self.secrets.get(conf["ref"], conf["mode"])
             if key:
                 return key
-        return self.env_key(conf["endpoint"])
+        return self.env_key(conf["endpoint"]) if primary else ""
 
     def candidate(self, old, data):
         if data.get("version") != old["version"]:
             raise WorkshopError("设置已在其他页面更改，请刷新后再试。")
         conf = validate(data, old)
-        key = short(data.get("key", ""), "API Key", 2048)
-        if key and (not key.isascii() or any(ch.isspace() for ch in key)):
-            raise WorkshopError("API Key 只能包含非空白的 ASCII 字符。")
-        if (
-            not key
-            and not data.get("clearKey")
-            and conf["endpoint"] == old["endpoint"]
-            and old.get("ref")
-        ):
-            conf.update(ref=old["ref"], mode=old["mode"])
+        key = credential(conf, old, data)
+        for pid, profile in conf["providers"].items():
+            credential(profile, old["providers"].get(pid, {}), data.get("providers", {}).get(pid, {}))
         return conf, key
 
     def save(self, c, data):
         old = self.read(c)
-        conf, key = self.candidate(old, data)
-        if key:
-            mode = data.get("storage", "session")
-            if mode not in ("keychain", "session"):
-                raise WorkshopError("密钥保存方式无效。")
-            ref = uuid.uuid4().hex
-            self.secrets.put(ref, mode, key)
-            conf.update(ref=ref, mode=mode)
-        conf["version"] = old["version"] + 1
+        conf, _ = self.candidate(old, data)
+        created = {}
         try:
+            for pid, profile in [("", conf), *conf["providers"].items()]:
+                raw = data.get("providers", {}).get(pid, {}) if pid else data
+                key = raw.get("key", "").strip()
+                if key:
+                    mode = raw.get("storage", "session")
+                    ref = uuid.uuid4().hex
+                    self.secrets.put(ref, mode, key)
+                    created[ref] = mode
+                    profile.update(ref=ref, mode=mode)
+            conf["version"] = old["version"] + 1
             c.execute("INSERT OR REPLACE INTO preferences(id,data) VALUES(1,?)", (dump(conf),))
-            if old.get("ref") and conf.get("ref") != old["ref"]:
-                self.secrets.delete(old["ref"], old["mode"])
+            c.commit()
         except Exception:
-            if key:
+            for ref, mode in created.items():
                 self.secrets.delete(ref, mode)
             raise
+        for ref, mode in (stored_refs(old).items() - stored_refs(conf).items()):
+            self.secrets.delete(ref, mode)
         return self.public(conf)
 
+    def service(self, conf, pid, model, key=""):
+        if not pid:
+            return Model(model or conf["model"], self.resolve(conf, key), conf)
+        if pid not in conf["providers"]:
+            raise WorkshopError("找不到指定的模型服务。")
+        p = conf["providers"][pid]
+        return Model(model or p["model"], self.resolve(p, key, primary=False),
+                     {**p, "timeout": conf["timeout"], "temperature": conf["temperature"]})
+
+    def probe(self, old, data, *, listing=False):
+        conf, key = self.candidate(old, data)
+        role = data.get("testRole")
+        if role is not None and role not in ROLE_NAMES:
+            raise WorkshopError("请检查测试角色。")
+        pid = conf["roleProviders"].get(role, "") if role else data.get("targetProvider", "")
+        if not isinstance(pid, str) or (pid and pid not in conf["providers"]):
+            raise WorkshopError("请选择有效的模型服务。")
+        if pid:
+            key = data.get("providers", {}).get(pid, {}).get("key", "").strip()
+        profile = conf["providers"][pid] if pid else conf
+        model = conf["roles"].get(role, profile["model"])
+        if not listing and not model:
+            raise WorkshopError("请先填写要测试的模型名称。")
+        return self.service(conf, pid, model, key)
+
     def client(self, conf, model="", key=""):
-        return Model(model or conf["model"], self.resolve(conf, key), conf)
+        # Freeze all selected transports before starting the background job.
+        default = self.service(conf, "", model, key)
+        clients = {}
+        for role, pid in conf["roleProviders"].items():
+            if pid not in clients:
+                clients[pid] = self.service(conf, pid, conf["roles"][role])
+            default.routes[role] = clients[pid]
+        return default
+
+    def writer(self, conf, key=""):
+        pid = conf["roleProviders"].get("主笔", "")
+        if pid and key:
+            raise WorkshopError("主笔使用独立服务，请在工坊设置中为该服务填写密钥。")
+        return self.service(conf, pid, conf["roles"].get("主笔", conf["model"]), key)

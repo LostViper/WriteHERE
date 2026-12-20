@@ -27,6 +27,7 @@ import { manuscriptURL, serialRequest } from '../utils/api';
 import './Studio.css';
 import StudioSettings from './StudioSettings';
 import StudioArchive from './StudioArchive';
+import { modelRoute } from './StudioModels';
 import { StyleReader, StylePanel } from './StyleLearning';
 
 function Wheel() {
@@ -666,7 +667,7 @@ function Studio() {
             ) : (
               <>
                 <p>
-                  本次将把创作资料发给 {catalog.provider}。
+                  本次将把创作资料发给所选模型服务（默认 {catalog.provider}）。
                   {opening
                     ? '生成提案后停笔，等待你定调。'
                     : '每章涉及多次模型调用，按服务方计费，遇到重要选择会提前暂停。'}
@@ -681,7 +682,10 @@ function Studio() {
                   <p>
                     以下角色已单独指定模型：
                     {Object.entries(catalog.preferences.roles)
-                      .map(([name, id]) => name + ' · ' + id)
+                      .map(([name, id]) => {
+                        const route = modelRoute(catalog.preferences, name);
+                        return name + ' · ' + route.service + ' / ' + id;
+                      })
                       .join('，')}
                   </p>
                 )}

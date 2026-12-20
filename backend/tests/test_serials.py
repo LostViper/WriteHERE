@@ -211,11 +211,15 @@ class SerialTests(unittest.TestCase):
 
     def test_http_model_roundtrip(self):
         script = self.script
+        requests = []
 
         class Handler(BaseHTTPRequestHandler):
             def do_POST(self):
-                messages = json.loads(self.rfile.read(int(self.headers["Content-Length"])))["messages"]
+                payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                messages = payload["messages"]
                 response = script("", messages[0]["content"], json.loads(messages[1]["content"]))
+                requests.append((script.calls[-1][0], self.path, payload["model"],
+                                 self.headers.get("Authorization")))
                 self.send_response(200)
                 self.end_headers()
                 self.wfile.write(dump({"choices": [{"message": {"content": response}}]}).encode())
@@ -238,6 +242,27 @@ class SerialTests(unittest.TestCase):
             self.assertIn(
                 "第3章 · 已交货", [m for stage, m in script.calls if stage == "actor"][-1]["已知"]
             )
+
+            requests.clear()
+            extra = f"http://127.0.0.1:{server.server_port}/writing/v1"
+            saved = self.client.post(self.root + "/settings", json=dict(
+                version=0, providers={"author": {"name":"写作", "endpoint":extra, "key":"writer-test"}},
+                roleProviders={"主笔":"author", "试读":"author"},
+                roles={"主笔":"writer", "试读":"reader", "总编":"planner"},
+            ))
+            self.assertEqual(saved.status_code, 200)
+            self.act("run", count=1, length=800, model="batch", key="base-test")
+            result = self.wait()
+            self.assertFalse(result["error"], result["error"])
+            self.assertIn(("draft", "/writing/v1/chat/completions", "writer", "Bearer writer-test"), requests)
+            self.assertIn(("read", "/writing/v1/chat/completions", "reader", "Bearer writer-test"), requests)
+            self.assertIn(("scene", "/v1/chat/completions", "planner", "Bearer base-test"), requests)
+            self.assertIn(("check", "/v1/chat/completions", "batch", "Bearer base-test"), requests)
+            chapter = self.client.get(self.url + "/versions/" + str(result["head"])).get_json()
+            usage = chapter["trace"].get("模型分工", {})
+            self.assertIn("writer", usage.get("主笔", ""))
+            self.assertIn("batch", usage.get("连续性编辑", ""))
+            self.assertNotIn("writer-test", dump(chapter))
 
     def test_recall_balances_recent_and_relevant(self):
         past = ["第1章 · 陆五的母样藏在床底"] + [f"第{i}章 · 下雨了" for i in range(2, 1001)]

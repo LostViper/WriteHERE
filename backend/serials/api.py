@@ -364,8 +364,7 @@ def serial_api(library):
     def test_provider():
         prefs = library.preferences
         with library.db() as c:
-            conf, key = prefs.candidate(prefs.read(c), body())
-            call = prefs.client(conf, key=key)
+            call = prefs.probe(prefs.read(c), body(), listing=request.path.endswith("/models"))
         if request.path.endswith("/models"):
             return jsonify(models=call.models())
         call("连接测试", "请只回复 OK。", "OK")
@@ -462,7 +461,7 @@ def serial_api(library):
                 materials["文风经验"] = style.briefing(learning, original, actors)
             key = field(data, "key", 2048)
             call = (
-                library.preferences.client(conf, key=key)
+                library.preferences.writer(conf, key=key)
                 if library.provider is Model
                 else library.provider(conf["model"], key)
             )

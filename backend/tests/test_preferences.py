@@ -152,6 +152,118 @@ class PreferencesTests(unittest.TestCase):
                 )
         self.assertEqual(before, self.read())
 
+    def test_role_services_and_batch_default_are_isolated(self):
+        saved = self.save(
+            model="standard", endpoint="https://main.test/v1", key="main-credential",
+            providers={"other": {"name": "乙", "endpoint": "https://other.test/v1",
+                                 "model": "writer", "key": "other-credential"}},
+            roles={"主笔": "novel", "总编": "plan", "试读": " "},
+            roleProviders={"主笔": "other", "试读": "other"},
+        )
+        self.assertEqual(saved.get("roleProviders"), {"主笔": "other"})
+        self.assertEqual(saved["providers"]["other"]["source"], "session")
+        self.assertNotIn("credential", str(saved))
+        self.assertNotIn("ref", saved["providers"]["other"])
+        self.assertNotIn(b"other-credential", self.path.read_bytes())
+        with self.library.db() as c:
+            prefs = self.library.preferences
+            call = prefs.client(prefs.read(c), "batch", "only-for-main")
+        seen = []
+        def send(client, path, data=None, timeout=None):
+            seen.append((client.base, client.key, data["model"]))
+            return {"choices": [{"message": {"content": "OK"}}]}
+        with patch.object(Model, "send", send):
+            for role in ("主笔", "总编", "试读"):
+                call(role, "测试", {})
+        self.assertEqual(seen, [
+            ("https://other.test/v1", "other-credential", "novel"),
+            ("https://main.test/v1", "only-for-main", "plan"),
+            ("https://main.test/v1", "only-for-main", "batch"),
+        ])
+        self.save(roles={"主笔": ""})
+        self.assertFalse(self.read()["roleProviders"])
+        self.assertEqual(self.read()["providers"]["other"]["source"], "session")
+        self.restart()
+        self.assertEqual(self.read()["providers"]["other"]["source"], "none")
+
+    def test_service_probe_uses_only_its_own_key_and_never_sends_a_chapter(self):
+        provider = dict(name="乙", endpoint="https://second.test", model="candidate")
+        conf = self.save(endpoint="https://first.test", key="first-secret",
+                         providers={"svc": {**provider, "key": "second-secret"}},
+                         roles={"主笔": "fiction"}, roleProviders={"主笔": "svc"})
+        seen = []
+        def send(client, path, data=None, timeout=None):
+            seen.append((client.base, client.key, path, data))
+            if path == "/models":
+                return {"data": [{"id": "available"}]}
+            return {"choices": [{"message": {"content": "OK"}}]}
+        with patch.object(Model, "send", send):
+            r = self.http.post(self.url + "/test", json={**conf, "testRole": "主笔"})
+            self.assertEqual(r.status_code, 200)
+            self.assertEqual(seen[-1][:2], ("https://second.test", "second-secret"))
+            self.assertEqual(seen[-1][3]["model"], "fiction")
+            self.assertNotIn("贞观", str(seen))
+            data = {**conf, "targetProvider": "svc", "key": "unsaved-primary",
+                    "providers": {"svc": {**provider, "key": "unsaved-secondary"}}}
+            self.assertEqual(self.http.post(self.url + "/models", json=data).get_json()["models"], ["available"])
+            self.assertEqual(seen[-1][:3], ("https://second.test", "unsaved-secondary", "/models"))
+            data["providers"]["svc"] = {**provider, "endpoint": "http://localhost:2233/v1"}
+            self.assertEqual(self.http.post(self.url + "/test", json=data).status_code, 200)
+            self.assertEqual(seen[-1][:2], ("http://localhost:2233/v1", ""))
+            self.assertEqual(self.read(), conf)
+            chapter = self.library.detail("tang")["versions"][-1]["id"]
+            payload = dict(chapter=chapter,source=chapter,paragraph=0,revision=self.library.detail("tang")["revision"],
+                           settingsVersion=conf["version"])
+            result = self.http.post("/api/serials/tang/rewrite", json=payload)
+            self.assertEqual(result.status_code, 200)
+            self.assertEqual(seen[-1][:2], ("https://second.test", "second-secret"))
+            self.assertEqual(seen[-1][3]["model"], "fiction")
+
+    def test_remove_service_key_and_reject_dangling_roles(self):
+        profile = dict(name="服务", endpoint="https://other.test/v1", model="another")
+        conf = self.save(providers={"svc": {**profile, "key": "second-secret"}},
+                         roles={"主笔": "different"}, roleProviders={"主笔": "svc"})
+        for overrides in ({"providers": {}}, {"roleProviders": {"主笔":"unknown"}},
+                          {"providers": {"svc": {**profile, "endpoint": "http://notlocal.test"}}},
+                          {"providers": {"svc": {**profile, "key":"bad key"}}},
+                          {"providers": {"__proto__": profile}}, {"roleProviders": {"未知角色":"svc"}}):
+            with self.subTest(fields=list(overrides)):
+                resp = self.http.post(self.url, json={"version":conf["version"], **overrides})
+                self.assertEqual(resp.status_code, 400)
+                self.assertEqual(self.read(), conf)
+        self.save(providers={"svc":{**profile, "clearKey":True}})
+        self.assertFalse(self.library.preferences.secrets.memory)
+        self.save(providers={}, roles={}, roleProviders={})
+        self.assertEqual(self.read().get("providers"), {})
+
+    def test_role_keychain_roundtrip_and_failure_never_falls_back(self):
+        store = {}
+        def keychain(op, ref, key=""):
+            if op == "put":
+                store[ref] = key
+            elif op == "get":
+                return store[ref]
+            else:
+                del store[ref]
+        with patch("backend.serials.credentials.Credentials._keychain", side_effect=keychain):
+            provider = dict(name="专用", model="writer", endpoint="https://other.test/v1")
+            self.save(endpoint="http://localhost:2222/v1",
+                      providers={"extra": {**provider, "storage":"keychain", "key":"credential-2"}},
+                      roles={"主笔":"writer"}, roleProviders={"主笔":"extra"})
+            self.restart()
+            self.assertEqual(len(store), 1)
+            with self.library.db() as c:
+                prefs = self.library.preferences
+                call = prefs.client(prefs.read(c))
+            from backend.serials.workshop import WorkshopError
+            with patch.object(Model, "send", side_effect=WorkshopError("不可用")) as send:
+                with self.assertRaisesRegex(WorkshopError, "主笔"):
+                    call("主笔", "写作", {})
+                self.assertEqual(send.call_count, 1)
+            self.save(providers={"extra": {**provider, "endpoint":"https://changed.test/v1"}})
+            self.assertFalse(store)
+            self.assertEqual(self.read()["providers"]["extra"]["source"], "none")
+
 
 if __name__ == "__main__":
     unittest.main()

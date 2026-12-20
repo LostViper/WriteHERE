@@ -50,7 +50,9 @@ class Model:
         self.name = name or conf["model"]
         self.key = key
         self.base = conf["endpoint"]
+        self.service_name = conf.get("name", "默认服务")
         self.roles = conf.get("roles", {})
+        self.routes = {}
         self.temperature = conf.get("temperature")
         self.timeout = conf.get("timeout", 180)
         if not key and self.base == "https://api.openai.com/v1":
@@ -85,9 +87,13 @@ class Model:
             raise WorkshopError("没有可选模型，请手动填写模型名。")
         return names
 
+    def target(self, role):
+        return self.routes.get(role, self), self.roles.get(role) or self.name
+
     def __call__(self, role, prompt, materials):
+        target, model = self.target(role)
         data = {
-            "model": self.roles.get(role, self.name),
+            "model": model,
             "messages": [
                 {
                     "role": "system",
@@ -99,12 +105,17 @@ class Model:
                 {"role": "user", "content": dump(materials)},
             ],
         }
-        if self.temperature is not None:
-            data["temperature"] = self.temperature
+        if target.temperature is not None:
+            data["temperature"] = target.temperature
         testing = role == "连接测试"
-        response = self.send(
-            "/chat/completions", data, timeout=min(self.timeout, 20) if testing else None
-        )
+        try:
+            response = target.send(
+                "/chat/completions", data, timeout=min(target.timeout, 20) if testing else None
+            )
+        except WorkshopError as exc:
+            raise WorkshopError(
+                f"{role}（{target.service_name} · {model}）调用失败。{exc}"
+            ) from None
         try:
             reply = response["choices"][0]
             if reply.get("finish_reason") == "length":
@@ -316,6 +327,7 @@ def chapter_run(call, meta, state, recent, progress, length, revisions=2, guide=
         "read": 0.70, "check": 0.78, "style_review": 0.86, "revise": 0.92,
     }
     reached = [0.0]
+    usage = {}
 
     def ask(stage, materials, validator=None, explain=None):
         role, instruction = ROLES[stage]
@@ -330,6 +342,9 @@ def chapter_run(call, meta, state, recent, progress, length, revisions=2, guide=
             progress(role + (" · 修正格式" if attempt else ""), reached[0])
             request_data = materials if pending_card is None else {**materials, "待修复决策": pending_card}
             raw = call(role, instruction, request_data)
+            if isinstance(call, Model):
+                transport, model = call.target(role)
+                usage[role] = f"{transport.service_name} · {model}"
             if not validator:
                 if line(raw):
                     return raw
@@ -640,6 +655,8 @@ def chapter_run(call, meta, state, recent, progress, length, revisions=2, guide=
                 warnings.append("本次复盘未完成。")
         if warnings:
             trace["学习提示"] = " ".join(dict.fromkeys(warnings))
+    if usage:
+        trace["模型分工"] = usage
     return "章节", dict(
         title=plan["title"],
         threadChanges=check["threadChanges"],
